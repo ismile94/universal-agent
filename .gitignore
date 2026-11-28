@@ -1,0 +1,8 @@
+# Universal Agent V4 generated runtime state (never commit local logs, index, or secrets)
+.agent/index/
+.agent/logs/
+.agent/metrics.jsonl
+__pycache__/
+*.pyc
+.env
+*.env

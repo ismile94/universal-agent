@@ -1,0 +1,18 @@
+{
+  "universal-v4-index": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python -c \"import os,subprocess,sys; s='scripts/index_hook.py' if os.path.isfile('scripts/index_hook.py') else '../scripts/index_hook.py'; sys.exit(subprocess.call([sys.executable,s]))\"",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python -c \"import os,subprocess,sys; s='scripts/index_hook.py' if os.path.isfile('scripts/index_hook.py') else '../scripts/index_hook.py'; sys.exit(subprocess.call([sys.executable,s]))\"",
+        "timeout": 10
+      }
+    ]
+  }
+}
