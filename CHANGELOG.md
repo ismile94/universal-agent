@@ -1,5 +1,12 @@
 # Changelog
 
+## V5.0.1
+- Fix: installing V5 over a V4 install duplicated the rules (old "Universal Agent Rules V4" section kept, V5 block appended). The legacy section is now replaced in place; the rest of `AGENTS.md` is preserved.
+- Fix: an already-installed `scripts/test_project_index.py` is refreshed on install (the V4 copy failed against the V5 indexer).
+- Fix: `ua_install.py doctor | head` no longer prints a BrokenPipe traceback.
+- Tests: V4 -> V5 upgrade scenarios; installer tests are skipped inside installed copies (23 tests).
+- Docs: how to ask an agent to install/update, and what an update changes.
+
 ## V5 (2026-12)
 **Fixes**
 - Source files whose names contain `token`, `password`, `patient`, `recovery`, `production`, `ssn`, ... (and `backups/`, `private/` directories) were silently dropped from the index. Filename heuristics now apply to non-source files only (`UA_STRICT_NAMES=1` restores the old behavior). Secret files, `.env*`, databases, keys, `secrets/`, etc. stay excluded.

@@ -14,6 +14,9 @@ import ab_measure  # noqa: E402
 IDX = HERE / 'project_index.py'
 HOOK = HERE / 'ua_claude_hook.py'
 INSTALL = HERE / 'ua_install.py'
+# Installer tests only make sense in a package checkout: an installed copy has a marker-wrapped AGENTS.md.
+IN_PACKAGE = 'universal-agent:begin' not in (HERE.parent / 'AGENTS.md').read_text(encoding='utf-8', errors='replace')
+skip_installed = unittest.skipUnless(IN_PACKAGE, 'installer tests run from a universal-agent checkout only')
 
 
 def run(script, cwd, *args, stdin=None, env=None, code=0):
@@ -154,6 +157,7 @@ class HookTests(unittest.TestCase):
             self.assertIn('hello-state', out)
 
 
+@skip_installed
 class InstallerTests(unittest.TestCase):
     def inst(self, t, *args, code=0):
         return run(INSTALL, t, 'install', '--target', str(t), *args, code=code)
@@ -216,6 +220,50 @@ class InstallerTests(unittest.TestCase):
             self.inst(p, '--agents', 'claude')
             self.assertEqual((p / '.claude/settings.json').read_text(), '{ not json')
             self.assertNotEqual(run(INSTALL, p, 'install', '--target', str(p), '--agents', 'nope', code=1).returncode, 0)
+
+
+@skip_installed
+class UpgradeTests(unittest.TestCase):
+    LEGACY = ('# My project rules\n- keep before\n\n# Universal Agent Rules V4\n\n## Objective\nold text\n\n## 1. Start\n- old\n\n'
+              '*(Indexer details live in scripts/INDEX_CONTRACT.md)*\n\n# Other section\n- keep after\n')
+
+    def test_v4_block_is_replaced_not_duplicated(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t)
+            (p / 'AGENTS.md').write_text(self.LEGACY)
+            (p / 'scripts').mkdir()
+            (p / 'scripts/test_project_index.py').write_text("self.assertEqual(data['version'], 3)\n")
+            out = run(INSTALL, p, 'install', '--target', str(p), '--agents', 'claude').stdout
+            self.assertIn('legacy', out)
+            a = (p / 'AGENTS.md').read_text()
+            self.assertNotIn('Rules V4', a)
+            self.assertNotIn('old text', a)
+            self.assertEqual(a.count('# Universal Agent Rules V5'), 1)
+            self.assertIn('- keep before', a)
+            self.assertIn('- keep after', a)
+            self.assertLess(a.index('keep before'), a.index('Rules V5'))
+            self.assertLess(a.index('Rules V5'), a.index('keep after'))
+            self.assertEqual((p / 'scripts/test_project_index.py').read_text(), (HERE / 'test_project_index.py').read_text())
+            self.assertTrue((p / 'scripts/test_v5.py').is_file())
+            first = tree(p)
+            run(INSTALL, p, 'install', '--target', str(p), '--agents', 'claude')
+            self.assertEqual(first, tree(p))
+            r = subprocess.run([sys.executable, str(p / 'scripts/test_project_index.py')], cwd=p, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-800:])  # refreshed V4 test file passes against the V5 indexer
+
+    def test_v4_only_file_becomes_v5_only(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t)
+            (p / 'AGENTS.md').write_text('# Universal Agent Rules V4\n\n## Objective\nold\n')
+            run(INSTALL, p, 'install', '--target', str(p), '--agents', 'claude')
+            a = (p / 'AGENTS.md').read_text()
+            self.assertTrue(a.startswith('<!-- universal-agent:begin -->'))
+            self.assertNotIn('V4', a)
+
+    def test_doctor_survives_closed_pipe(self):
+        with tempfile.TemporaryDirectory() as t:
+            r = subprocess.run(f'"{sys.executable}" "{INSTALL}" doctor --target "{t}" | head -n 1', shell=True, capture_output=True, text=True)
+            self.assertNotIn('Traceback', r.stderr)
 
 
 class MeasureTests(unittest.TestCase):

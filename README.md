@@ -32,7 +32,14 @@ python scripts/ua_install.py doctor                                            #
 ```
 Windows: use `py -3` instead of `python`. Nothing is committed or pushed for you. Existing `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.gitignore` are **merged, not overwritten**, and `uninstall` removes only what was added.
 
-Prefer to let your agent do it? Paste [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) into it.
+Prefer to let your agent do it? Paste [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) into it, or just say:
+
+> Clone https://github.com/ismile94/universal-agent into a temp folder and follow `INSTALL-PROMPT.md` in this project. Show me the `--dry-run` plan first and do not write anything before I approve.
+
+This needs an agent that can run shell commands and reach GitHub; a chat-only assistant cannot install anything.
+
+### Updating
+Run the same `install` again from a fresh checkout (`git pull` first). It is idempotent: scripts and the rules block are refreshed, your own text in `AGENTS.md`, `CLAUDE.md` and settings files is kept. **V4 installs are upgraded in place**: the old "Universal Agent Rules V4" section is replaced by the V5 block (the rest of your `AGENTS.md` is untouched), and an already-installed `scripts/test_*.py` is refreshed too. Use `--dry-run` to see exactly what changes.
 
 ### Profiles
 | Profile | Adds | Runs automatically? |
@@ -90,7 +97,7 @@ Whether the agent reads less in practice, and what that is worth, is exactly wha
 
 ## Development
 ```bash
-python -m unittest discover -s scripts -p "test_*.py"   # 20 tests
+python -m unittest discover -s scripts -p "test_*.py"   # 23 tests
 ```
 See [`CHANGELOG.md`](CHANGELOG.md) for V4 -> V5 and [`scripts/INDEX_CONTRACT.md`](scripts/INDEX_CONTRACT.md) for internals. MIT licensed.
 
@@ -111,6 +118,8 @@ python ../universal-agent/scripts/ua_install.py install --target . --dry-run   #
 python ../universal-agent/scripts/ua_install.py install --target .             # uygula
 python scripts/ua_install.py doctor                                            # doğrula
 ```
+Bir agent'a yaptırmak için: *"https://github.com/ismile94/universal-agent reposunu geçici klasöre klonla, bu projede `INSTALL-PROMPT.md` adımlarını uygula; önce `--dry-run` planını göster, onaylamadan yazma."* (Agent'ın komut çalıştırabilmesi ve GitHub'a erişebilmesi gerekir.) **Güncelleme** aynı komutla yapılır; V4 kurulumlarında eski V4 bölümü yerinde V5 ile değiştirilir, `AGENTS.md`'nin geri kalanı korunur.
+
 Windows'ta `python` yerine `py -3`. Mevcut `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.gitignore` **birleştirilir, ezilmez**; `uninstall` sadece eklenenleri geri alır. Commit/push senin kararın.
 
 **Profiller:** `minimal` (hiçbir şey otomatik çalışmaz), `standard` (varsayılan: Claude Code'da oturum başı görünür bir hook + salt-okunur `ua-explorer` alt ajanı), `strict` (+ büyük dosyaların tamamını okumayı engelleyen opsiyonel Read guard ve lockfile/üretilmiş kod için `permissions.deny`).

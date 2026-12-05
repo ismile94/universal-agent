@@ -107,10 +107,27 @@ def _dump(d):
 def install_scripts(c, with_tests):
     if c.target == PKG:
         return
-    for name in SCRIPT_FILES + (TEST_FILES if with_tests else []):
+    tests = [t for t in TEST_FILES if with_tests or (c.target / 'scripts' / t).exists()]
+    if not with_tests and (c.target / 'scripts' / 'test_project_index.py').exists() and 'test_v5.py' not in tests:
+        tests.append('test_v5.py')  # old test file present: refresh it together with the V5 tests
+    for name in SCRIPT_FILES + tests:
         src = PKG / 'scripts' / name
         if src.is_file():
             c.write(f'scripts/{name}', src.read_text(encoding='utf-8'))
+
+
+LEGACY = re.compile(r'^# Universal Agent Rules V\d+[^\n]*\n', re.M)
+
+
+def _replace_legacy(cur, block):
+    """V4 (and older) shipped the rules as an unmarked top-level section: replace it, keep everything else."""
+    m = LEGACY.search(cur)
+    if not m:
+        return None
+    nxt = re.search(r'^# (?!Universal Agent Rules)', cur[m.end():], re.M)
+    end = m.end() + nxt.start() if nxt else len(cur)
+    head, tail = cur[:m.start()].rstrip('\n'), cur[end:].strip('\n')
+    return (head + '\n\n' if head else '') + block + '\n' + ('\n' + tail + '\n' if tail else '')
 
 
 def merge_agents_md(c):
@@ -127,7 +144,12 @@ def merge_agents_md(c):
         head, rest = cur.split(BEGIN, 1)
         new = head + block + rest.split(END, 1)[1]
     else:
-        new = cur.rstrip('\n') + '\n\n' + block + '\n'
+        legacy = _replace_legacy(cur, block)
+        if legacy is not None:
+            print('  [upgrade] replacing the legacy "Universal Agent Rules V4" section in AGENTS.md (the rest of the file is kept)')
+            new = legacy
+        else:
+            new = cur.rstrip('\n') + '\n\n' + block + '\n'
     c.write('AGENTS.md', new)
 
 
@@ -370,4 +392,7 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        sys.exit(0)  # piped into head/less and closed early
