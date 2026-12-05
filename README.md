@@ -1,129 +1,124 @@
-# Universal Agent Rules V4
+# Universal Agent
 
-**Lean, local, zero-dependency rules & scripts to cut AI coding-agent token waste without sacrificing correctness or security.**
+**Lean rules and small local tools that stop AI coding agents from wasting context.**
+Works with Claude Code, Codex, Cursor, Copilot, Gemini CLI, Windsurf, Cline, Roo, Zed, Aider, Antigravity and any agent that reads `AGENTS.md` or can run a shell. Python 3.9+, standard library only, no network, no telemetry.
 
-Works out of the box with **Google Antigravity**, **Claude Code**, **OpenAI Codex**, **OpenCode**, and **Cursor** across **Windows, macOS, and Linux** — in both **Git** repositories and **non-Git** folders. Requires **Python 3.9+ stdlib only** (no `pip install`, no network calls, no external LLM calls).
+> Türkçe özet için: [Türkçe](#türkçe).
 
----
+## The problem
+Long agent sessions get expensive for two reasons you can fix:
+1. The agent **reads whole files** to find one function.
+2. It pastes **full test/build logs** into the conversation, and everything that enters the context is re-read on every later turn.
 
-## Why V4? (What Actually Saves Tokens)
+Universal Agent attacks exactly those two, plus the "start over cleanly" step, and gives you a way to **measure whether it helped** instead of trusting a percentage.
 
-Real multi-phase projects burn tokens in four places:
-1. **Prompt bloat:** Large rule files re-sent on every single turn.
-2. **Whole-file reading & blind search:** Reading 1,500-line files just to find a class or function.
-3. **Verbose build/test logs:** Dumping 50–200 KB of `flutter test`, `pytest`, `cargo`, or `npm` progress output straight into the LLM context window.
-4. **Infinite sessions & repeated mistakes:** Keeping one giant conversation open across 4 phases instead of handing off cleanly, and rediscovering the same environment quirks twice.
+## What you get
+| Piece | What it does |
+|---|---|
+| `AGENTS.md` (V5 rules, ~3.4 KB) | tells the agent to locate before reading, wrap noisy commands, protect secrets, hand off cleanly |
+| `project_index.py` | local symbol index: `query` (where is it?), `outline <file>` (what's in it?), `show <Class.member>` (just that definition), `changed`, `checkpoint`, `handoff` |
+| `quiet_run.py` | runs a command; the full log goes to `.agent/logs/`, the agent sees `[PASS]` + 2-6 lines or a bounded `[FAIL]` excerpt |
+| `ua_install.py` | idempotent installer / `doctor` / `uninstall`, wires every agent, `--dry-run` first |
+| `ua_claude_hook.py` + `ua-explorer` subagent | Claude Code only: orientation at session start; opt-in guard against whole-file reads of big files |
+| `ab_measure.py` | real A/B measurement: same task with and without, real cost, tests must still pass |
 
-Universal Agent V4 fixes all four locally using lightweight deterministic scripts:
-
-| Component | Purpose | Token / Speed Impact |
-|---|---|---|
-| **[AGENTS.md](AGENTS.md)** (~34 lines) | Two-tier lean rules loaded every turn; indexer details moved to [INDEX_CONTRACT.md](scripts/INDEX_CONTRACT.md) | **>55% smaller** instruction prefix on every message |
-| **[scripts/project_index.py](scripts/project_index.py)** | Incremental offline index (`INDEX.json`, `PROJECT_MAP.md`, `DEPENDENCIES.json`) with **`Symbol:line`**, **`summary`**, **`checkpoint`**, and **`changed`** | Jump directly to exact line ranges; track changes even without Git |
-| **[scripts/quiet_run.py](scripts/quiet_run.py)** | Runs noisy test/build/lint commands cleanly: writes full logs to `.agent/logs/` and prints a 2–6 line `[PASS]` summary or bounded `[FAIL]` excerpt | Prevents 50–200 KB build/test logs from flooding context while keeping every error |
-| **.agent/STATE.md & PITFALLS.md** | `STATE.md` (≤40 lines) enables clean **new-chat handoffs per phase**; `PITFALLS.md` (≤20 lines) stores recurring test/shell traps | Cuts multi-turn retry loops and lets you reset context safely per phase |
-| **[scripts/index_hook.py](scripts/index_hook.py)** + [.agents/hooks.json](.agents/hooks.json) | CWD-independent `SessionStart` / `Stop` lifecycle sync with `.agent/index/last_hook.status` proof | Verifiable automatic index updates |
-| **[scripts/metrics_report.py](scripts/metrics_report.py)** | Reads local `.agent/metrics.jsonl` to show wrapped command savings (`raw` vs `shown` bytes & estimated tokens) | Concrete local visibility into what was trimmed |
-
----
-
-## Architecture Flow
-
-```text
-SessionStart / New Chat
-   ├─► Read compact .agent/STATE.md (<=40 lines) + .agent/PITFALLS.md (<=20 lines)
-   ├─► Hook / manual: python scripts/project_index.py sync
-   │
-Work Loop
-   ├─► Locate exact files/lines: project_index.py query Auth --kind symbol   ──► file.dart | Auth:142
-   ├─► Read exact <=150 line ranges (never whole giant files or lockfiles)
-   ├─► Edit & run checks via:    quiet_run.py --label tests -- pytest ...   ──► [PASS] -94% log bytes (full log in .agent/logs/)
-   │
-Phase Boundary
-   └─► sync + checkpoint ─► update .agent/STATE.md ─► start a fresh chat for the next phase!
+## Quick start
+```bash
+git clone https://github.com/ismile94/universal-agent
+cd your-project
+python ../universal-agent/scripts/ua_install.py install --target . --dry-run   # see exactly what would change
+python ../universal-agent/scripts/ua_install.py install --target .             # apply
+python scripts/ua_install.py doctor                                            # verify
 ```
+Windows: use `py -3` instead of `python`. Nothing is committed or pushed for you. Existing `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.gitignore` are **merged, not overwritten**, and `uninstall` removes only what was added.
 
----
+Prefer to let your agent do it? Paste [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) into it.
 
-## Quick Start
-
-### Option A — 1-Prompt Safe Install (Recommended)
-1. Clone or download this folder **outside** your project (e.g. `D:\AI\Universal-V3-Ready` or `~/tools/universal-agent`).
-2. Open your target repository in Antigravity, Claude Code, Codex, OpenCode, or Cursor.
-3. Paste the contents of [INSTALL-PROMPT.md](INSTALL-PROMPT.md) and give the local path to this folder. Your existing project-specific `AGENTS.md` rules and `.gitignore` entries are preserved.
-
-### Option B — Manual Install
-1. Copy into your repository root:
-   - `scripts/project_index.py`
-   - `scripts/quiet_run.py`
-   - `scripts/index_hook.py`
-   - `scripts/metrics_report.py`
-   - `scripts/test_project_index.py`
-   - `scripts/INDEX_CONTRACT.md`
-   - `.agents/hooks.json`
-   - `CLAUDE.md` (`@AGENTS.md`, for Claude Code compatibility)
-   - Merge `AGENTS.md` into your repo's `AGENTS.md` (keep project-specific rules at the bottom).
-   - Seed `.agent/PITFALLS.md` and `.agent/STATE.md` if missing.
-2. Add to `.gitignore`:
-   ```gitignore
-   .agent/index/
-   .agent/logs/
-   .agent/metrics.jsonl
-   ```
-3. Run verification (use `py -3` on Windows if `python` is not Python 3):
-   ```bash
-   python scripts/test_project_index.py
-   python scripts/project_index.py sync
-   python scripts/project_index.py checkpoint
-   python scripts/project_index.py check
-   ```
-
----
-
-## Command Cheat Sheet
-
-| Task | Command | Notes |
+### Profiles
+| Profile | Adds | Runs automatically? |
 |---|---|---|
-| Build / update index | `python scripts/project_index.py sync` | Incremental SHA-256 update |
-| Verify index freshness | `python scripts/project_index.py check` | Exit `0` = fresh, `1` = stale |
-| Full clean rebuild | `python scripts/project_index.py rebuild` | Recreates v3 index from scratch |
-| Find files & `Symbol:line` | `python scripts/project_index.py query PairedDesktop --kind symbol --limit 15` | Kinds: `all`, `path`, `symbol`, `dependency` |
-| Compact repo overview | `python scripts/project_index.py summary` | Top dirs, extensions, 8 newest files |
-| Save baseline snapshot | `python scripts/project_index.py checkpoint` | Great for non-Git folders |
-| List changes since checkpoint | `python scripts/project_index.py changed` | Shows `+ added`, `~ modified`, `- removed` |
-| Run noisy command quietly | `python scripts/quiet_run.py --label tests -- flutter test` | Saves raw log to `.agent/logs/`, prints summary or failure excerpt |
-| View local savings report | `python scripts/metrics_report.py` | Shows byte reduction, ~est. tokens saved, hook status |
+| `minimal` | scripts, `AGENTS.md` block, per-agent pointers | no |
+| `standard` (default) | + Claude Code `SessionStart` hook (syncs index, prints `STATE.md`) + read-only `ua-explorer` subagent | one visible hook |
+| `strict` | + Read guard (blocks whole-file reads of files > 40 KB without `offset`/`limit`) + `permissions.deny` for lockfiles/generated code | yes, intercepts `Read` |
+
+## Daily use (what the agent runs)
+```bash
+python scripts/project_index.py sync                 # session start (fast, incremental)
+python scripts/project_index.py query loadData       # -> lib/x.dart | symbols: Repo.loadData:42
+python scripts/project_index.py outline lib/x.dart   # symbols of one file with line numbers
+python scripts/project_index.py show Repo.loadData   # only that definition (<=150 lines)
+python scripts/quiet_run.py --label tests -- flutter test
+python scripts/project_index.py handoff              # end of a phase: writes facts into .agent/STATE.md
+```
+Symbols are qualified (`Class.member`) for Dart, TypeScript/JavaScript, Python, Ruby, Kotlin, Swift, Java/C#, Go, Rust, PHP and C/C++.
+
+## Which agents, and how
+Agents that read `AGENTS.md` natively (Codex, Cursor, Copilot coding agent, Windsurf/Devin, Cline, Roo Code, Zed, Amp, opencode, Jules, Junie, Warp, Factory, Augment, Kilo, goose) need **no extra file**. Claude Code gets `CLAUDE.md` -> `@AGENTS.md`; Gemini CLI gets a one-line setting; Aider gets `read: AGENTS.md`; Antigravity keeps its optional hook. Full table, caveats (for example Zed's first-match rule) and what is **not** verified live: [`docs/AGENTS-COMPAT.md`](docs/AGENTS-COMPAT.md).
+
+## Does it actually save money? Measure it.
+Three levels, honest about their limits ([`docs/MEASURING.md`](docs/MEASURING.md)):
+1. `metrics_report.py`: counterfactual **bytes** kept out of context. Not billing.
+2. `ab_measure.py report`: real token usage from your Claude Code transcripts, plus how often the agent still read whole files.
+3. `ab_measure.py bench`: same task N times in two worktrees (rules ON vs OFF), real `total_cost_usd`, turns, time, and a **test gate**: a cheaper run that breaks the tests does not count.
+
+```bash
+python scripts/ab_measure.py bench --on-dir ../app-on --off-dir ../app-off \
+  --prompt-file task.md --runs 5 --check "flutter test"
+```
+No saving percentage is claimed in this repo: it depends on your project, model and tasks, and agent runs vary a lot. Use at least 5 runs per side on 3 kinds of task.
+
+## What it measured on a real project (flutter/gallery, shallow clone)
+Indexing and size facts, **not** billing:
+- 342 files indexed in ~0.2 s; `INDEX.json` 142 KB, never read by the agent
+- 1,762 symbols (V4 found 629: only classes and top-level functions); project map 8 KB (V4: 23 KB)
+- `outline` of a file over 300 lines: median 4% of the file's bytes; `show` of one member: median 2% of its file (p90 12%)
+
+Whether the agent reads less in practice, and what that is worth, is exactly what the A/B above answers.
+
+## Security and privacy
+- Offline: no network calls, no LLM calls, no telemetry. Everything stays in `.agent/` (git-ignored).
+- The index stores symbol names, imports, sizes and hashes, never file bodies or secret values.
+- Excluded before any read or hash: `.env*`, databases, vaults, keystores, keys, certificates, `secrets/`, lockfiles, generated code, symlinks, path traversal. Filename heuristics (`token`, `password`, `patient`, ...) apply to non-source files; source files are indexed because their names are not secrets (`UA_STRICT_NAMES=1` for the old strict behavior).
+- Hooks are plain commands in your own settings file; `uninstall` removes them. No background processes.
+
+## Honest limitations
+- Symbols are regex/indent heuristics, not an LSP: one-line members and unformatted code can be missed; `show` end-of-body detection is heuristic.
+- Rules are advice: an agent can ignore them. `ab_measure.py report` shows whether it did.
+- Forcing tiny reads can cost extra turns; the rules therefore allow whole-file reads when restructuring.
+- Hook/permission syntax and a few agent integrations are not verified against live agents (list in `docs/AGENTS-COMPAT.md`). If anything misbehaves use `--profile minimal`.
+- The index does not replace `rg`, `git diff` or your IDE.
+
+## Development
+```bash
+python -m unittest discover -s scripts -p "test_*.py"   # 20 tests
+```
+See [`CHANGELOG.md`](CHANGELOG.md) for V4 -> V5 and [`scripts/INDEX_CONTRACT.md`](scripts/INDEX_CONTRACT.md) for internals. MIT licensed.
 
 ---
 
-## Security & Privacy Guarantees
+## Türkçe
 
-- **Zero network / zero LLM calls:** Everything in `scripts/` uses offline Python 3.9+ standard library only.
-- **Pre-stat secret exclusions:** `.env`, `*.env`, `.vault`, `.kdbx`, `.sqlite` / `.db`, `.pem`, `.key`, `.pfx`, `.jks`, `key.properties`, `local.properties`, `.npmrc`, private SSH keys, `secrets/`, `credentials/`, lockfiles, generated code (`*.g.dart`, `*.freezed.dart`, `*.min.js`), and symlinks / path traversals escaping the repo root are skipped **before** reading or hashing.
-- **No raw file bodies cached:** `.agent/index/INDEX.json` stores sizes, timestamps, SHA-256 hashes, heuristic symbol names + line numbers, and import paths — never file contents or secrets.
+**Universal Agent**, AI kodlama ajanlarının bağlamı (context) boşa harcamasını azaltan kısa kurallar ve küçük yerel araçlardır. Claude Code, Codex, Cursor, Copilot, Gemini CLI, Windsurf, Cline, Roo, Zed, Aider, Antigravity ve `AGENTS.md` okuyan ya da komut çalıştırabilen her ajanla çalışır. Sadece Python 3.9+ standart kütüphanesi; ağ, telemetri ve LLM çağrısı yok.
 
----
+**Sorun:** Uzun oturumlar iki yüzünden pahalılaşır: ajan tek fonksiyon için tüm dosyayı okur ve tam test/build loglarını sohbete yapıştırır. Bağlama giren her şey sonraki her turda yeniden okunur.
 
-## Honest Limitations
+**Çözüm:** `project_index.py` ile yerel sembol indeksi (`query`: nerede?, `outline`: dosyada ne var?, `show`: sadece o tanım), `quiet_run.py` ile gürültülü komutların logunu dosyaya yazıp ajana kısa özet verme, `handoff` ile faz sonunda temiz devir, ve tasarrufu **gerçekten ölçen** `ab_measure.py`.
 
-- **Token estimates vs. billing:** `metrics_report.py` computes bytes trimmed from wrapped commands and estimates tokens at `saved_bytes / 4`. Check your actual API/provider dashboard for exact billing impact.
-- **Heuristic symbols, not an LSP:** `project_index.py` uses regex across common languages (`py`, `dart`, `ts`, `js`, `go`, `rs`, `kt`, `swift`, `java`, `c/cpp`, `cs`, etc.) on files `<= 2 MB`. It finds definitions fast, not resolved compiler call graphs.
-- **Budget & model rules are advisory:** Markdown files cannot force model routing or spending limits by themselves — set real spending caps in your provider console, and **start a new chat after each major milestone** using `.agent/STATE.md` to avoid paying for stale conversation history.
+**Kurulum (3 komut):**
+```bash
+cd projeniz
+python ../universal-agent/scripts/ua_install.py install --target . --dry-run   # ne değişecek, önce gör
+python ../universal-agent/scripts/ua_install.py install --target .             # uygula
+python scripts/ua_install.py doctor                                            # doğrula
+```
+Windows'ta `python` yerine `py -3`. Mevcut `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.gitignore` **birleştirilir, ezilmez**; `uninstall` sadece eklenenleri geri alır. Commit/push senin kararın.
 
----
+**Profiller:** `minimal` (hiçbir şey otomatik çalışmaz), `standard` (varsayılan: Claude Code'da oturum başı görünür bir hook + salt-okunur `ua-explorer` alt ajanı), `strict` (+ büyük dosyaların tamamını okumayı engelleyen opsiyonel Read guard ve lockfile/üretilmiş kod için `permissions.deny`).
 
-## Türkçe Özet (Kısaca Ne Yapar?)
+**Hangi ajan nasıl?** Codex, Cursor, Copilot coding agent, Windsurf/Devin, Cline, Roo, Zed, Amp, opencode, Jules, Junie, Warp, Factory, Augment, Kilo, goose `AGENTS.md`'yi zaten kendisi okur, ekstra dosya gerekmez. Claude Code `CLAUDE.md` içindeki `@AGENTS.md` ile, Gemini CLI tek satırlık ayarla, Aider `read: AGENTS.md` ile bağlanır. Ayrıntı ve **canlı doğrulanmamış** noktalar: [`docs/AGENTS-COMPAT.md`](docs/AGENTS-COMPAT.md).
 
-**Universal Agent Rules V4**, AI kodlama asistanlarının (Antigravity, Claude Code, Codex, OpenCode, Cursor) büyük projelerde gereksiz yere dosya okuması ve dev test çıktıları yüzünden token tüketmesini azaltmak için hazırlanmış **sıfır bağımlılıklı yerel bir kural + Python betik paketidir**.
+**Tasarruf gerçek mi? Ölç.** Bu repoda hazır bir yüzde iddiası yoktur; sonuç projenize, modelinize ve görevlere bağlıdır. `ab_measure.py bench` aynı görevi kurallı ve kuralsız iki worktree'de en az 5'er kez çalıştırır, gerçek maliyeti (`total_cost_usd`), tur sayısını ve süreyi raporlar; **testler geçmiyorsa o koşu sayılmaz**. `ab_measure.py report` mevcut Claude Code kayıtlarınızdan gerçek token kullanımını ve ajanın hâlâ tüm dosyaları okuyup okumadığını gösterir. `metrics_report.py` ise yalnızca "bağlamdan uzak tutulan bayt" sayar, fatura değildir. Ayrıntı: [`docs/MEASURING.md`](docs/MEASURING.md).
 
-- **Kısa `AGENTS.md`:** Her mesajda tekrar gönderilen kural metnini %55'ten fazla küçültür.
-- **`project_index.py` (`v3`):** Dosya ağacını, sembolleri **satır numaralarıyla (`SınıfAdı:142`)**, `summary` özetini ve Git olmayan projelerde bile çalışan `checkpoint` / `changed` takibini sıfır LLM token'ı ile üretir. Gizli anahtarları (`.env`, `.jks`, veritabanları, sertifikalar) taramadan dışlar.
-- **`quiet_run.py`:** `flutter test`, `pytest`, `npm test` gibi gürültülü komutların tam çıktısını `.agent/logs/` altına yazar; AI'a ise yalnızca 2–4 satırlık `[PASS]` özeti veya hata olduğunda kırpılmış `[FAIL]` kesiti verir.
-- **`STATE.md` + `PITFALLS.md`:** Her büyük aşama sonunda `STATE.md` (≤40 satır) ve `PITFALLS.md` (≤20 satır) güncellenir; bir sonraki aşama için **temiz yeni sohbet** açarak eski sohbet geçmişine boşuna token ödemekten kurtulursunuz.
-- **`metrics_report.py`:** Kırpılan log boyutunu ve tahmini kazanılan token miktarını yerel `.agent/metrics.jsonl` kaydından raporlar.
+**Güvenlik:** her şey çevrimdışı ve `.agent/` altında (git'e girmez). İndeks yalnızca sembol adı, import, boyut ve hash saklar; dosya içeriği ve sır saklamaz. `.env*`, veritabanı, kasa, anahtar, sertifika, `secrets/`, lockfile ve üretilmiş kod okunmadan elenir. Kaynak kod dosyaları adlarında `token`, `password`, `patient` geçse de indekslenir (V4'te yanlışlıkla dışarıda kalıyorlardı).
 
----
-
-## License
-
-[MIT License](LICENSE)
+**Sınırlar:** semboller LSP değil, regex/girinti sezgisidir; tek satırlık üyeler kaçabilir. Kurallar tavsiyedir, ajan uymayabilir (`report` bunu gösterir). Hook/izin söz dizimi ve bazı ajan entegrasyonları canlı doğrulanmadı; sorun olursa `--profile minimal` kullanın.

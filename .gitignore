@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 .env
 *.env
+
+ab_runs.jsonl
+.DS_Store
