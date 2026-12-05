@@ -13,20 +13,28 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = 3
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ua_symbols  # noqa: E402
+
+VERSION = 4
 SKIP = {
     '.git', '.agent', '.agents', 'node_modules', 'vendor', 'build', 'dist', 'out',
     'coverage', '.dart_tool', '.gradle', '.next', '__pycache__', '.venv', 'venv',
     'pods', 'target', '.cache', '.idea', '.vscode', '.pub-cache', '.pub',
     '.swiftpm', '.widget_preview', 'ephemeral', 'secrets', 'credentials',
-    'private', 'patient_data', 'fixtures_private', 'backups', 'vault_data',
-    'personal_docs',
+    'patient_data', 'fixtures_private', 'vault_data', 'personal_docs',
 }
-EXT = {
-    '.py', '.dart', '.js', '.jsx', '.ts', '.tsx', '.java', '.kt', '.kts', '.swift',
-    '.c', '.cpp', '.h', '.hpp', '.cs', '.go', '.rs', '.rb', '.php', '.sql', '.vue',
-    '.svelte', '.html', '.css', '.scss', '.yaml', '.yml', '.toml', '.json', '.xml',
+CODE_EXT = set(ua_symbols.LANG)  # source files: exempt from filename-based secret heuristics
+EXT = CODE_EXT | {
+    '.sql', '.html', '.css', '.scss', '.yaml', '.yml', '.toml', '.json', '.xml',
     '.gradle', '.sh', '.ps1',
+}
+# Binary / generated / localisation assets: never indexed (they only add noise to the map).
+ASSET_EXT = {
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tiff', '.ico', '.icns', '.svg',
+    '.ttf', '.otf', '.woff', '.woff2', '.eot', '.mp3', '.mp4', '.mov', '.wav', '.ogg', '.webm',
+    '.zip', '.tar', '.gz', '.tgz', '.7z', '.rar', '.jar', '.aar', '.so', '.dll', '.exe', '.dylib',
+    '.a', '.o', '.class', '.wasm', '.lottie', '.riv', '.arb',
 }
 EXCLUDE_EXTS = {
     '.env', '.vault', '.ownloq', '.kdbx', '.keychain', '.enc', '.gpg', '.pgp', '.age',
@@ -122,21 +130,30 @@ def resolve_root(start, explicit=False):
 
 
 def eligible(p, is_dir=False):
+    """Security gate. Source-code files are exempt from filename heuristics (symbol names are not secrets and
+    the index never stores file bodies); set UA_STRICT_NAMES=1 to apply the heuristics to source files too."""
     if p.is_absolute() or p.anchor or '..' in p.parts:
         return False
+    strict = os.environ.get('UA_STRICT_NAMES') == '1'
     for part in p.parts:
         low = part.lower()
-        if low in SKIP or low.startswith('.env') or SENSITIVE.search(part):
+        if low in SKIP or low.startswith('.env'):
+            return False
+        if is_dir and strict and SENSITIVE.search(part):
             return False
     if is_dir:
         return True
     name_low = p.name.lower()
+    ext = p.suffix.lower()
     if name_low in EXCLUDE_NAMES or name_low == '.env' or name_low.startswith('.env.'):
         return False
-    if p.suffix.lower() in EXCLUDE_EXTS:
+    if ext in EXCLUDE_EXTS or ext in ASSET_EXT:
         return False
     if any(name_low.endswith(sfx) for sfx in EXCLUDE_COMPOUND):
         return False
+    if strict or ext not in CODE_EXT:
+        if SENSITIVE.search(p.name) or any(SENSITIVE.search(part) for part in p.parts[:-1]):
+            return False
     return True
 
 
@@ -315,41 +332,46 @@ def load(path):
         return {}, None
 
 
-def _extract_symbols_and_lines(text):
-    symbol_lines = {}
-    for m in SYMBOL.finditer(text):
-        sym = m.group(1)
-        if sym not in symbol_lines:
-            symbol_lines[sym] = text.count('\n', 0, m.start()) + 1
-    symbols = sorted(symbol_lines)[:300]
-    return symbols, {k: symbol_lines[k] for k in symbols}
-
-
 def scan(root, mode, old):
     records = {}
     for name, f in enumerate_files(root, mode):
         st = f.stat()
         rec = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns}
-        if f.suffix.lower() in EXT and st.st_size <= 2_000_000:
+        ext = f.suffix.lower()
+        if ext in EXT and st.st_size <= 2_000_000:
             b = f.read_bytes()
             rec['sha256'] = hashlib.sha256(b).hexdigest()
             previous = old.get(name, {})
             if previous.get('sha256') == rec['sha256']:
-                rec.update({
-                    k: previous[k]
-                    for k in ('symbols', 'symbol_lines', 'imports')
-                    if k in previous
-                })
-            elif b'\0' not in b:
-                s = b.decode('utf-8', errors='replace')
-                symbols, sym_lines = _extract_symbols_and_lines(s)
-                rec['symbols'] = symbols
-                rec['symbol_lines'] = sym_lines
+                rec.update({k: previous[k] for k in ('symbol_lines', 'imports') if k in previous})
+            elif b'\0' not in b and ext in CODE_EXT:
+                text = b.decode('utf-8', errors='replace')
+                rec['symbol_lines'] = {q: ln for q, ln in ua_symbols.extract(ext, text)}
                 rec['imports'] = sorted(
-                    {a or c for a, c in IMPORT.findall(s) if re.fullmatch(r'[\w./@-]{1,160}', a or c)}
+                    {a or c for a, c in IMPORT.findall(text) if re.fullmatch(r'[\w./@-]{1,160}', a or c)}
                 )[:300]
         records[name] = rec
     return records
+
+
+def render_map(fresh):
+    by_dir = {}
+    for n in fresh:
+        d, _, f = n.rpartition('/')
+        by_dir.setdefault(d or '.', []).append(f)
+    lines = [
+        '# Project map (generated; use query / outline / show, never read wholesale)',
+        f'{len(fresh)} indexed files in {len(by_dir)} directories',
+        '',
+    ]
+    for d in sorted(by_dir):
+        fs = by_dir[d]
+        extra = len(fs) - 10
+        lines.append(f"{d}/ ({len(fs)}): " + ', '.join(fs[:10]) + (f', +{extra} more' if extra > 0 else ''))
+        if len(lines) > 250:
+            lines.append('... map truncated; use `query --kind path`')
+            break
+    return '\n'.join(lines) + '\n'
 
 
 def _fingerprint_map(files_dict):
@@ -374,24 +396,157 @@ def _run_query(path, old, a):
     limit = max(1, min(a.limit if a.limit is not None else 15, 50))
     results = []
     for name, r in old.items():
-        s = [x for x in r.get('symbols', []) if q in x.casefold()]
-        d = [x for x in r.get('imports', []) if q in x.casefold()]
         lines = r.get('symbol_lines', {})
+        s = [x for x in lines if q in x.casefold()]
+        s.sort(key=lambda x: (x.rsplit('.', 1)[-1].casefold() != q, lines[x]))
+        d = [x for x in r.get('imports', []) if q in x.casefold()]
         p = q in name.casefold()
         if (
             (a.kind in ('all', 'path') and p)
             or (a.kind in ('all', 'symbol') and s)
             or (a.kind in ('all', 'dependency') and d)
         ):
-            sym_fmt = [f'{x}:{lines[x]}' if x in lines else x for x in s[:5]]
-            results.append((not p, name, sym_fmt, d[:5]))
-    for _, name, s, d in sorted(results)[:limit]:
+            exact = any(x.rsplit('.', 1)[-1].casefold() == q for x in s)
+            sym_fmt = [f'{x}:{lines[x]}' for x in s[:5]]
+            results.append((not exact, not p, name, sym_fmt, d[:5]))
+    for _, _, name, s, d in sorted(results)[:limit]:
         print(
             name
             + (' | symbols: ' + ', '.join(s) if s else '')
             + (' | imports: ' + ', '.join(d) if d else '')
         )
     print(f'{min(limit, len(results))}/{len(results)} matches')
+    return 0
+
+
+def _read_text(root, rel):
+    f = _safe_file(root, Path(rel))
+    if f is None:
+        return None, None
+    try:
+        return f, f.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None, None
+
+
+def _run_outline(root, a):
+    f, text = _read_text(root, a.text.replace('\\', '/'))
+    if f is None:
+        print('Not available (missing, excluded by security rules, or outside the repo).')
+        return 1
+    syms = ua_symbols.extract(f.suffix, text)
+    n_lines = text.count('\n') + 1
+    print(f'# {a.text} ({n_lines} lines, {len(syms)} symbols)')
+    shown = '\n'.join(f'{ln}\t{q}' for q, ln in sorted(syms, key=lambda x: x[1])[:200])
+    print(shown)
+    append_metric(root, {'kind': 'outline', 'file_bytes': f.stat().st_size, 'shown_bytes': len(shown)})
+    return 0
+
+
+def _run_show(root, old, a):
+    if not old:
+        print('Index missing/empty; run sync first.')
+        return 1
+    name = a.text
+    if not name:
+        print('Usage: project_index.py show <Symbol | Class.member> [--file PATH] [--max-lines N]')
+        return 2
+    exact_q, exact_bare, partial = [], [], []
+    for fname, r in sorted(old.items()):
+        if a.file and not (fname == a.file or fname.endswith('/' + a.file.lstrip('./'))):
+            continue
+        for sym, ln in r.get('symbol_lines', {}).items():
+            bare = sym.rsplit('.', 1)[-1]
+            if sym == name:
+                exact_q.append((fname, sym, ln))
+            elif bare == name:
+                exact_bare.append((fname, sym, ln))
+            elif name.casefold() in sym.casefold():
+                partial.append((fname, sym, ln))
+    hits = exact_q or exact_bare or partial
+    is_partial = not (exact_q or exact_bare)
+    if not hits:
+        print(f'No symbol matching {name!r}. Try: query {name}')
+        return 1
+    if len(hits) > 1:
+        print(f'{len(hits)} matches for {name!r}; narrow with Class.member or --file PATH:')
+        for fname, sym, ln in hits[:10]:
+            print(f'  {fname}:{ln}  {sym}')
+        return 3
+    fname, sym, ln = hits[0]
+    f, text = _read_text(root, fname)
+    if f is None:
+        print('File no longer available; run sync.')
+        return 1
+    lines = text.split('\n')
+    max_lines = max(10, min(a.max_lines, 400))
+    start, end = ua_symbols.body_range(f.suffix, lines, ln - 1, max_lines)
+    truncated = max(0, (end - start + 1) - max_lines)
+    if truncated:
+        end = start + max_lines - 1
+    body = '\n'.join(lines[start:end + 1])
+    print(f'# {fname}:{start + 1}-{end + 1} ({sym})' + (' [closest match, not exact]' if is_partial else ''))
+    print(body)
+    if truncated:
+        print(f'# ... truncated, {truncated} more lines: Read {fname} with offset={end + 2}')
+    append_metric(root, {'kind': 'show', 'file_bytes': f.stat().st_size, 'shown_bytes': len(body)})
+    return 0
+
+
+AUTO_BEGIN = '<!-- ua:auto:begin -->'
+AUTO_END = '<!-- ua:auto:end -->'
+
+
+def _run_handoff(root, mode, folder, path, old, a):
+    """Write script-generated facts into .agent/STATE.md; the agent fills Goal/Done/Next by hand."""
+    facts = [f'## Auto facts ({utc_now_iso()})', f'- Workspace: {mode}, {len(old)} indexed files']
+    cp_path = folder / 'CHECKPOINT.json'
+    base_map, label = None, None
+    if cp_path.is_file() and not cp_path.is_symlink():
+        try:
+            cp = json.loads(cp_path.read_text(encoding='utf-8'))
+            if isinstance(cp.get('files'), dict):
+                base_map, label = _fingerprint_map(cp['files']), 'checkpoint'
+        except (OSError, ValueError, TypeError):
+            pass
+    if base_map is not None:
+        cur = _fingerprint_map(scan(root, mode, old))
+        added = sorted(k for k in cur if k not in base_map)
+        removed = sorted(k for k in base_map if k not in cur)
+        modified = sorted(k for k in cur if k in base_map and cur[k] != base_map[k])
+        facts.append(f'- Changed since {label}: +{len(added)} ~{len(modified)} -{len(removed)}')
+        for tag, items in (('+', added), ('~', modified), ('-', removed)):
+            for p in items[:5]:
+                facts.append(f'  {tag} {p}')
+    if mode == 'git':
+        try:
+            log = os.fsdecode(git(root, 'log', '-5', '--pretty=%h %s')).strip().splitlines()
+            facts.append('- Recent commits:')
+            facts.extend(f'  {x[:100]}' for x in log)
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    block = AUTO_BEGIN + '\n' + '\n'.join(facts[:16]) + '\n' + AUTO_END
+    state = root / '.agent' / 'STATE.md'
+    if state.is_symlink():
+        raise RuntimeError('Refusing symlink STATE.md')
+    state.parent.mkdir(parents=True, exist_ok=True)
+    if state.exists():
+        cur = state.read_text(encoding='utf-8')
+        if AUTO_BEGIN in cur and AUTO_END in cur:
+            head, rest = cur.split(AUTO_BEGIN, 1)
+            tail = rest.split(AUTO_END, 1)[1]
+            new = head + block + tail
+        else:
+            lines = cur.split('\n', 1)
+            new = lines[0] + '\n\n' + block + '\n' + (lines[1] if len(lines) > 1 else '')
+    else:
+        new = (
+            '# STATE (keep <= 40 lines; auto block is script-generated)\n\n' + block
+            + '\n\n## Goal\n- \n\n## Done\n- \n\n## Next\n- \n\n## Decisions / traps\n- \n'
+        )
+    atomic(state, new)
+    print(f'STATE.md updated ({len(new.splitlines())} lines). Fill Goal/Done/Next by hand (<= 20 lines), then start a fresh chat.')
+    append_metric(root, {'kind': 'index', 'cmd': 'handoff'})
     return 0
 
 
@@ -461,12 +616,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
         'command',
-        choices=['sync', 'check', 'rebuild', 'query', 'checkpoint', 'changed', 'summary'],
+        choices=['sync', 'check', 'rebuild', 'query', 'checkpoint', 'changed', 'summary', 'outline', 'show', 'handoff'],
     )
     ap.add_argument('text', nargs='?', default='')
     ap.add_argument('--limit', type=int, default=None)
     ap.add_argument('--kind', choices=['all', 'path', 'symbol', 'dependency'], default='all')
     ap.add_argument('--root', default=None)
+    ap.add_argument('--file', default=None, help='show: restrict to this file')
+    ap.add_argument('--max-lines', type=int, default=150, help='show: body line cap')
     a = ap.parse_args()
 
     root, mode = resolve_root(a.root if a.root is not None else '.', explicit=(a.root is not None))
@@ -494,6 +651,15 @@ def main():
         if rc == 0:
             append_metric(root, {'kind': 'index', 'cmd': 'query', 'q': a.text[:40]})
         return rc
+
+    if a.command == 'outline':
+        return _run_outline(root, a)
+
+    if a.command == 'show':
+        return _run_show(root, old, a)
+
+    if a.command == 'handoff':
+        return _run_handoff(root, mode, folder, path, old, a)
 
     if a.command == 'summary':
         rc = _run_summary(path, old, old_mode)
@@ -538,12 +704,7 @@ def main():
             return 0
 
         fresh = scan(root, mode, {} if a.command == 'rebuild' else old)
-        atomic(
-            folder / 'PROJECT_MAP.md',
-            '# File inventory (generated; query instead of reading wholesale)\n\n'
-            + '\n'.join('- ' + json.dumps(n) for n in fresh)
-            + '\n',
-        )
+        atomic(folder / 'PROJECT_MAP.md', render_map(fresh))
         atomic(
             folder / 'DEPENDENCIES.json',
             dump(
@@ -573,6 +734,8 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except BrokenPipeError:
+        sys.exit(0)  # output piped into head/less and closed early: not an error
     except (OSError, RuntimeError, subprocess.CalledProcessError) as e:
         print('Index unavailable:', type(e).__name__, file=sys.stderr)
         sys.exit(2)

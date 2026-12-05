@@ -37,7 +37,7 @@ SUMMARY_RE = re.compile(
     r'^FAILED\b|'
     r'^\s*(?:ERROR|FAIL|AssertionError|Exception|fatal|panicked)\b|'
     r'^Index\s*\(|'
-    r'^SyncHub Release Readiness|'
+    r'^test result:|^Tests?:\s|^Test Suites:|^ok\s+\S+|^PASS\b|BUILD SUCCESSFUL|^Finished\b|^=+ .*(?:passed|failed).* =+$|'
     r'^\[(?:OK|WARN|FAIL|SKIP)\]'
     r')',
     re.I,

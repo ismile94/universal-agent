@@ -46,7 +46,7 @@ class IndexTests(unittest.TestCase):
             index = p / '.agent/index/INDEX.json'
             data = json.loads(index.read_text(encoding='utf-8'))
             self.assertEqual(data['mode'], 'git')
-            self.assertEqual(data['version'], 3)
+            self.assertEqual(data['version'], 4)
             stamp = index.stat().st_mtime_ns
             q_out = self._run_idx(p, 'query', 'auth')
             self.assertIn('auth:3', q_out)
