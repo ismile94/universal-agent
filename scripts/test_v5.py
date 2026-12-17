@@ -262,8 +262,22 @@ class UpgradeTests(unittest.TestCase):
 
     def test_doctor_survives_closed_pipe(self):
         with tempfile.TemporaryDirectory() as t:
-            r = subprocess.run(f'"{sys.executable}" "{INSTALL}" doctor --target "{t}" | head -n 1', shell=True, capture_output=True, text=True)
-            self.assertNotIn('Traceback', r.stderr)
+            proc = subprocess.Popen(
+                [sys.executable, str(INSTALL), 'doctor', '--target', str(t)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+            )
+            first = proc.stdout.readline()
+            proc.stdout.close()
+            stderr = proc.stderr.read()
+            proc.stderr.close()
+            rc = proc.wait(timeout=10)
+            self.assertIn('Universal Agent doctor', first)
+            self.assertNotIn('Traceback', stderr)
+            self.assertIn(rc, (0, 1))
 
 
 class MeasureTests(unittest.TestCase):

@@ -30,7 +30,9 @@ _JS_CLS = re.compile(r'^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\
 _JS_TYPE = re.compile(r'^(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^=]*>)?\s*=')
 _JS_FN = re.compile(r'^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)')
 _JS_ARROW = re.compile(r'^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::\s*[^=]+?)?=>|[A-Za-z_$][\w$]*\s*=>)')
-_JS_METHOD = re.compile(r'^(?:(?:public|private|protected|static|async|readonly|override|abstract|get|set)\s+)*\*?\s*([A-Za-z_$#][\w$]*)\s*(?:<[^>()]*>)?\s*\([^)]*\)\s*(?::\s*[^{;=]+)?\{\s*$')
+_JS_FIELD_ARROW = re.compile(r'^(?:(?:public|private|protected|static|readonly|override)\s+)*([A-Za-z_$#][\w$]*)\s*(?::[^=]+?)?=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::\s*[^=]+?)?=>|[A-Za-z_$][\w$]*\s*=>)')
+_JS_METHOD = re.compile(r'^(?:(?:public|private|protected|static|async|readonly|override|abstract|get|set)\s+)*\*?\s*([A-Za-z_$#][\w$]*)\s*(?:<[^>()]*>)?\s*\([^)]*\)\s*(?::\s*[^{;=]+)?\{')
+_JS_METHOD_ML = re.compile(r'^(?:(?:public|private|protected|static|async|readonly|override|abstract|get|set)\s+)*\*?\s*([A-Za-z_$#][\w$]*)\s*(?:<[^>()]*>)?\s*\(')
 # ---- Python / Ruby ----
 _PY_CLS = re.compile(r'^class\s+([A-Za-z_]\w*)')
 _PY_FN = re.compile(r'^(?:async\s+)?def\s+([A-Za-z_]\w*)')
@@ -45,6 +47,7 @@ _SW_FN = re.compile(r'^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|fileprivat
 # ---- Java / C# ----
 _JV_CLS = re.compile(r'^(?:(?:public|private|protected|internal|static|final|abstract|sealed|partial|non-sealed|strictfp)\s+)*(class|interface|enum|record|struct)\s+([A-Za-z_]\w*)')
 _JV_FN = re.compile(r'^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|static|final|abstract|override|virtual|async|synchronized|sealed|partial|extern|new|default|native|unsafe)\s+)+(?:<[^>]+>\s+)?[\w<>\[\],.?]+(?:\s*\[\s*\])*\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\(')
+_JV_FN_NOMOD = re.compile(r'^(?:@\w+(?:\([^)]*\))?\s+)*(?:<[^>]+>\s+)?([A-Za-z_][\w<>\[\],.?]*)(?:\s*\[\s*\])*\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\(')
 # ---- Go / Rust / PHP / C ----
 _GO_FN = re.compile(r'^func\s+(?:\(\s*(?:\w+\s+)?\*?([A-Za-z_]\w*)(?:\[[^\]]*\])?\s*\)\s*)?([A-Za-z_]\w*)')
 _GO_TYPE = re.compile(r'^type\s+([A-Za-z_]\w*)\s+(?:struct|interface)\b')
@@ -56,6 +59,58 @@ _PHP_FN = re.compile(r'^(?:(?:public|private|protected|static|abstract|final)\s+
 _C_CLS = re.compile(r'^(?:typedef\s+)?(class|struct|enum(?:\s+class)?|union|namespace)\s+([A-Za-z_]\w*)')
 _C_FN = re.compile(r'^(?:(?:static|inline|extern|const|unsigned|virtual|constexpr)\s+)*[\w:<>*&]+[\s*&]+([A-Za-z_]\w*(?:::\w+)?)\s*\([^;]*(?:\)\s*(?:const)?\s*\{?\s*)?$')
 _C_BAD = frozenset('if for while switch return else typedef using namespace sizeof do'.split())
+
+_MASK_PY = re.compile(
+    r'#[^\n]*|"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'',
+)
+_MASK_RB = re.compile(
+    r'#[^\n]*|^=begin\b[\s\S]*?^=end\b[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'',
+    re.M,
+)
+_MASK_TRIPLE = re.compile(
+    r'//[^\n]*|"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*[\s\S]*?\*/',
+)
+_MASK_TICK = re.compile(
+    r'//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*[\s\S]*?\*/|`(?:\\.|[^`\\])*`',
+)
+_MASK_C = re.compile(
+    r'//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*[\s\S]*?\*/',
+)
+
+
+def _blank_keep_nl(s):
+    return ''.join('\n' if ch == '\n' else ' ' for ch in s)
+
+
+def _mask_multiline(lang, text):
+    """Mask multiline comments and multiline/template strings while preserving exact line numbers."""
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    if lang == 'py':
+        rx = _MASK_PY
+        def repl(m):
+            s = m.group(0)
+            return _blank_keep_nl(s) if s.startswith(('"""', "'''")) else s
+    elif lang == 'rb':
+        rx = _MASK_RB
+        def repl(m):
+            s = m.group(0)
+            return _blank_keep_nl(s) if s.startswith('=begin') else s
+    elif lang in ('dart', 'kt', 'swift', 'java'):
+        rx = _MASK_TRIPLE
+        def repl(m):
+            s = m.group(0)
+            return _blank_keep_nl(s) if s.startswith(('/*', '"""', "'''")) else s
+    elif lang in ('js', 'go'):
+        rx = _MASK_TICK
+        def repl(m):
+            s = m.group(0)
+            return _blank_keep_nl(s) if s.startswith(('/*', '`')) else s
+    else:
+        rx = _MASK_C
+        def repl(m):
+            s = m.group(0)
+            return _blank_keep_nl(s) if s.startswith('/*') else s
+    return rx.sub(repl, text)
 
 
 def _m(lang, s, in_container):
@@ -86,6 +141,18 @@ def _m(lang, s, in_container):
         if in_container:
             m = _JS_METHOD.match(s)
             if m and m.group(1) not in _BAD_NAME:
+                return m.group(1), False, True
+            m = _JS_FIELD_ARROW.match(s)
+            if m and m.group(1) not in _BAD_NAME:
+                return m.group(1), False, True
+            m = _JS_METHOD_ML.match(s)
+            if (
+                m
+                and m.group(1) not in _BAD_NAME
+                and not s.endswith(';')
+                and '=' not in s.split('(', 1)[0]
+                and s.count('(') > s.count(')')
+            ):
                 return m.group(1), False, True
     elif lang == 'py':
         m = _PY_CLS.match(s)
@@ -122,6 +189,10 @@ def _m(lang, s, in_container):
         m = _JV_FN.match(s)
         if m and m.group(1) not in _BAD_NAME:
             return m.group(1), False, True
+        if in_container and '=' not in s.split('(', 1)[0]:
+            m = _JV_FN_NOMOD.match(s)
+            if m and m.group(1) not in _BAD_TYPE and m.group(2) not in _BAD_NAME:
+                return m.group(2), False, True
     elif lang == 'go':
         m = _GO_FN.match(s)
         if m:
@@ -157,6 +228,7 @@ def extract(ext, text):
     lang = LANG.get(ext.lower())
     if not lang:
         return []
+    text = _mask_multiline(lang, text)
     out, seen, stack = [], set(), []  # stack entries: [indent, name, kind, member_indent]
     indent_langs = lang in ('py', 'rb')
     for n, raw in enumerate(text.split('\n'), 1):
@@ -173,20 +245,21 @@ def extract(ext, text):
             stack.pop()
         top_cls = stack[-1] if stack and stack[-1][2] == 'cls' else None
         in_container = top_cls is not None
-        if lang == 'js' and top_cls is not None and top_cls[3] is not None and ind != top_cls[3]:
+        if lang in ('js', 'java', 'c') and top_cls is not None and top_cls[3] is not None and ind != top_cls[3]:
             in_container = False  # deeper than member level: method bodies, not members
         hit = _m(lang, s, in_container)
-        if lang == 'c' and hit is None and ind == 0 and not s.startswith('#'):
-            m = _C_FN.match(s)
-            if m and m.group(1).split('::')[-1] not in _C_BAD and not s.endswith(';'):
-                hit = (m.group(1), False, True)
+        if lang == 'c' and hit is None and (ind == 0 or in_container) and not s.startswith('#'):
+            if '=' not in s.split('(', 1)[0]:
+                m = _C_FN.match(s)
+                if m and m.group(1).split('::')[-1] not in _C_BAD and not s.endswith(';'):
+                    hit = (m.group(1), False, True)
         if hit is None:
             continue
         name, is_cls, emit = hit
         chain = [e[1] for e in stack]
         if indent_langs and any(e[2] == 'fn' for e in stack):
             continue  # nested closure / local class inside a function
-        if lang == 'js' and in_container and not is_cls and top_cls[3] is None:
+        if lang in ('js', 'java', 'c') and in_container and not is_cls and top_cls[3] is None:
             top_cls[3] = ind
         if is_cls:
             q = '.'.join(chain + [name])
@@ -248,10 +321,34 @@ def _indent_end(lines, i, cap):
     return last
 
 
+def _ruby_end(lines, i, cap):
+    first = _strip(lines[i])
+    if re.search(r';\s*end(?:\s|#|$)', first) or re.match(r'^def\s+[^=]+\s*=\s*', first):
+        return i
+    base = len(lines[i].expandtabs(4)) - len(lines[i].expandtabs(4).lstrip())
+    for j in range(i + 1, min(len(lines), i + cap)):
+        ln = lines[j]
+        s = ln.strip()
+        if not s:
+            continue
+        ind = len(ln.expandtabs(4)) - len(ln.expandtabs(4).lstrip())
+        if ind <= base and re.match(r'^end(?:\s|#|$)', s):
+            return j
+    return _indent_end(lines, i, cap)
+
+
 def body_range(ext, lines, start_idx, max_lines=150):
     lang = LANG.get(ext.lower(), '')
     cap = max(max_lines * 4, 400)
-    end = _indent_end(lines, start_idx, cap) if lang in ('py', 'rb') else _brace_end(lines, start_idx, cap)
+    limit = min(len(lines), start_idx + cap)
+    masked_slice = _mask_multiline(lang, '\n'.join(lines[start_idx:limit])).split('\n')
+    if lang == 'py':
+        rel_end = _indent_end(masked_slice, 0, cap)
+    elif lang == 'rb':
+        rel_end = _ruby_end(masked_slice, 0, cap)
+    else:
+        rel_end = _brace_end(masked_slice, 0, cap)
+    end = start_idx + rel_end
     start = start_idx
     while start > 0 and start - start_idx > -3 and lines[start - 1].strip().startswith('@'):
         start -= 1  # keep decorators / annotations that belong to the definition

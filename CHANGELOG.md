@@ -1,5 +1,22 @@
 # Changelog
 
+## V5.1
+**Cross-platform (Windows + macOS)**
+- `ua_install.py`: detects working Python while skipping Windows Store `WindowsApps` stubs and picking `python3` on macOS; generates shell-portable Claude and Antigravity hook commands without POSIX-only `$CLAUDE_PROJECT_DIR` expansion; adds `uninstall --all` and deeper `doctor` checks.
+- `project_index.py`: retry loop on file locks (`msvcrt`/`fcntl`) and CRLF/LF normalization before symbol extraction.
+- Added `.github/workflows/ci.yml` matrix testing Ubuntu, macOS, and Windows (Python 3.9 and 3.12), plus a true cross-platform `BrokenPipeError` test.
+- Expanded [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) for V5.1 (OS/Python audit, `--dry-run` gate, `microbench` baseline) and added [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) for damage-free removal.
+
+**Core & Efficiency**
+- `project_index.py`: racy-git-safe stat-cache in `scan()` (`--verify-hash` to bypass), removed dead V4 `SYMBOL` regex, enriched `query` metrics.
+- `ua_symbols.py`: multiline comment/string masking preserving line numbers; added JS/TS multiline method & arrow-field support, Java package-private/interface methods, C/C++ nested class/namespace functions, and Ruby `def ... end` body range.
+- `quiet_run.py`: broader ecosystem noise/summary patterns (`pytest`, `jest`, `cargo`, `go test`, `gradle`, `dotnet`, `swift`, `tsc`/`ruff`), millisecond collision-free log filenames, and `--keep-logs` log pruning.
+- `ua_claude_hook.py`: `read-guard` logs blocked whole-file reads (`kind: "guard"`).
+
+**Data-Backed Measurement & "Loss Without UA"**
+- `metrics_report.py`: added `--since`, `--format text|markdown|json`, `--usd-per-mtok-input`, `--turns`, `read-guard` totals, and labeled multi-turn counterfactual cache-compounding estimates.
+- `ab_measure.py`: added `microbench` (offline deterministic repo compression & optional `--sample-cmd`), multi-agent transcript parsing + compliance score (`report`), multi-runner `bench` (`claude`, `codex`, `gemini`, `custom`) with `--auto-worktrees` and `--suite`, and `compare` with 95% bootstrap CI and explicit **"loss without UA"** (`ON -> OFF`) metrics.
+
 ## V5.0.1
 - Fix: installing V5 over a V4 install duplicated the rules (old "Universal Agent Rules V4" section kept, V5 block appended). The legacy section is now replaced in place; the rest of `AGENTS.md` is preserved.
 - Fix: an already-installed `scripts/test_project_index.py` is refreshed on install (the V4 copy failed against the V5 indexer).

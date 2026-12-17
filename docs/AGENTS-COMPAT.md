@@ -19,6 +19,6 @@ Sources: vendor documentation and a community compatibility matrix last verified
 | Anything else that can run a shell | paste `AGENTS.md` into its instructions | nothing | run `sync`/`checkpoint` by hand |
 
 ## What is verified and what is not
-Verified by the test suite in a throwaway repo: file merging and idempotency, JSON merge preserving your keys, the hook scripts' stdin/exit-code behavior, the indexer and `show`/`outline`.
+Verified by the test suite in a throwaway repo (across Ubuntu, macOS, and Windows in CI): file merging and idempotency, JSON merge preserving your keys, `uninstall --all`, Windows Store Python stub avoidance, portable Python-evaluated hook commands executing under the native OS shell, `BrokenPipeError` handling, the indexer and `show`/`outline`.
 
-**Not verified against the live agents** (I could not run them): the exact `.claude/settings.json` hook and `permissions.deny` syntax in your Claude Code version, that `$CLAUDE_PROJECT_DIR` expands in your shell (on native Windows PowerShell edit the command), that exit code 2 from the Read guard is surfaced to the model, the Antigravity hook format, and the project-level path `.gemini/settings.json`. If one of these misbehaves, use `--profile minimal`; the rules and scripts work without any hook.
+**Not verified against the live agents** (I could not run them): the exact `.claude/settings.json` hook and `permissions.deny` schema in your installed Claude Code version, that exit code 2 from the Read guard is surfaced to the model, the Antigravity hook payload format, and the project-level path `.gemini/settings.json`. If one of these misbehaves, use `--profile minimal`; the rules and scripts work without any hook.

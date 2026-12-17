@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -58,9 +59,6 @@ SENSITIVE = re.compile(
     r'production|passport|ssn|tax[-_]?return|bank[-_]?statement|medical[-_]?record|'
     r'id[-_]?card|drivers?[-_]?licen[cs]e)([._-]|$)',
     re.I,
-)
-SYMBOL = re.compile(
-    r'\b(?:class|def|function|interface|enum|struct|trait|mixin|typedef|func|fun|record)\s+([A-Za-z_$][\w$]*)'
 )
 IMPORT = re.compile(
     r'''(?:\b(?:from|import|export)\s+[^\n;]*?\bfrom\s*|\b(?:import|require|include|part)\s*\(?\s*)['"]([^'"\n]+)['"]|^\s*(?:from|import|use)\s+([\w.]+)''',
@@ -299,27 +297,44 @@ def atomic(path, data):
 
 
 @contextmanager
-def lock(folder):
-    with open(folder / 'index.lock', 'a+b') as f:
+def lock(folder, timeout=2.0):
+    f = open(folder / 'index.lock', 'a+b')
+    locked = False
+    try:
         f.seek(0, 2)
         if f.tell() == 0:
             f.write(b'0')
             f.flush()
-        f.seek(0)
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
-            yield
-        finally:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
             f.seek(0)
-            if os.name == 'nt':
-                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(f, fcntl.LOCK_UN)
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        yield
+    finally:
+        if locked:
+            try:
+                f.seek(0)
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        f.close()
 
 
 def load(path):
@@ -332,24 +347,35 @@ def load(path):
         return {}, None
 
 
-def scan(root, mode, old):
+def scan(root, mode, old, verify_hash=False):
     records = {}
+    now_ns = time.time_ns()
     for name, f in enumerate_files(root, mode):
         st = f.stat()
         rec = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns}
         ext = f.suffix.lower()
         if ext in EXT and st.st_size <= 2_000_000:
-            b = f.read_bytes()
-            rec['sha256'] = hashlib.sha256(b).hexdigest()
             previous = old.get(name, {})
-            if previous.get('sha256') == rec['sha256']:
+            if (
+                not verify_hash
+                and previous.get('size') == st.st_size
+                and previous.get('mtime_ns') == st.st_mtime_ns
+                and 'sha256' in previous
+                and (now_ns - st.st_mtime_ns) > 2_000_000_000
+            ):
+                rec['sha256'] = previous['sha256']
                 rec.update({k: previous[k] for k in ('symbol_lines', 'imports') if k in previous})
-            elif b'\0' not in b and ext in CODE_EXT:
-                text = b.decode('utf-8', errors='replace')
-                rec['symbol_lines'] = {q: ln for q, ln in ua_symbols.extract(ext, text)}
-                rec['imports'] = sorted(
-                    {a or c for a, c in IMPORT.findall(text) if re.fullmatch(r'[\w./@-]{1,160}', a or c)}
-                )[:300]
+            else:
+                b = f.read_bytes()
+                rec['sha256'] = hashlib.sha256(b).hexdigest()
+                if previous.get('sha256') == rec['sha256']:
+                    rec.update({k: previous[k] for k in ('symbol_lines', 'imports') if k in previous})
+                elif b'\0' not in b and ext in CODE_EXT:
+                    text = b.decode('utf-8', errors='replace').replace('\r\n', '\n').replace('\r', '\n')
+                    rec['symbol_lines'] = {q: ln for q, ln in ua_symbols.extract(ext, text)}
+                    rec['imports'] = sorted(
+                        {a or c for a, c in IMPORT.findall(text) if re.fullmatch(r'[\w./@-]{1,160}', a or c)}
+                    )[:300]
         records[name] = rec
     return records
 
@@ -391,7 +417,7 @@ def dump(obj):
 def _run_query(path, old, a):
     if not path.exists() or not old:
         print('Index missing/empty; run sync first.')
-        return 1
+        return 1, 0, 0
     q = a.text.casefold()
     limit = max(1, min(a.limit if a.limit is not None else 15, 50))
     results = []
@@ -409,14 +435,16 @@ def _run_query(path, old, a):
             exact = any(x.rsplit('.', 1)[-1].casefold() == q for x in s)
             sym_fmt = [f'{x}:{lines[x]}' for x in s[:5]]
             results.append((not exact, not p, name, sym_fmt, d[:5]))
-    for _, _, name, s, d in sorted(results)[:limit]:
-        print(
-            name
-            + (' | symbols: ' + ', '.join(s) if s else '')
-            + (' | imports: ' + ', '.join(d) if d else '')
-        )
-    print(f'{min(limit, len(results))}/{len(results)} matches')
-    return 0
+    out_lines = [
+        name
+        + (' | symbols: ' + ', '.join(s) if s else '')
+        + (' | imports: ' + ', '.join(d) if d else '')
+        for _, _, name, s, d in sorted(results)[:limit]
+    ]
+    out_lines.append(f'{min(limit, len(results))}/{len(results)} matches')
+    rendered = '\n'.join(out_lines)
+    print(rendered)
+    return 0, len(results), len(rendered.encode('utf-8'))
 
 
 def _read_text(root, rel):
@@ -510,7 +538,7 @@ def _run_handoff(root, mode, folder, path, old, a):
         except (OSError, ValueError, TypeError):
             pass
     if base_map is not None:
-        cur = _fingerprint_map(scan(root, mode, old))
+        cur = _fingerprint_map(scan(root, mode, old, verify_hash=getattr(a, 'verify_hash', False)))
         added = sorted(k for k in cur if k not in base_map)
         removed = sorted(k for k in base_map if k not in cur)
         modified = sorted(k for k in cur if k in base_map and cur[k] != base_map[k])
@@ -592,7 +620,7 @@ def _run_changed(root, mode, folder, path, old, a):
         print('No checkpoint or index found; run sync or checkpoint first.')
         return 1
 
-    fresh = scan(root, mode, old)
+    fresh = scan(root, mode, old, verify_hash=getattr(a, 'verify_hash', False))
     cur_map = _fingerprint_map(fresh)
     added = sorted(k for k in cur_map if k not in base_map)
     removed = sorted(k for k in base_map if k not in cur_map)
@@ -624,6 +652,7 @@ def main():
     ap.add_argument('--root', default=None)
     ap.add_argument('--file', default=None, help='show: restrict to this file')
     ap.add_argument('--max-lines', type=int, default=150, help='show: body line cap')
+    ap.add_argument('--verify-hash', action='store_true', help='bypass stat cache and re-hash all indexed files')
     a = ap.parse_args()
 
     root, mode = resolve_root(a.root if a.root is not None else '.', explicit=(a.root is not None))
@@ -647,9 +676,9 @@ def main():
 
     old, old_mode = load(path)
     if a.command == 'query':
-        rc = _run_query(path, old, a)
+        rc, hits, shown_bytes = _run_query(path, old, a)
         if rc == 0:
-            append_metric(root, {'kind': 'index', 'cmd': 'query', 'q': a.text[:40]})
+            append_metric(root, {'kind': 'index', 'cmd': 'query', 'q': a.text[:40], 'hits': hits, 'shown_bytes': shown_bytes})
         return rc
 
     if a.command == 'outline':
@@ -674,7 +703,7 @@ def main():
         return rc
 
     if a.command == 'check':
-        fresh = scan(root, mode, old)
+        fresh = scan(root, mode, old, verify_hash=a.verify_hash)
         ok = (
             path.exists()
             and old_mode == mode
@@ -688,7 +717,7 @@ def main():
     with lock(folder):
         old, _ = load(path)
         if a.command == 'checkpoint':
-            fresh = scan(root, mode, old)
+            fresh = scan(root, mode, old, verify_hash=a.verify_hash)
             cp_files = _fingerprint_map(fresh)
             atomic(
                 cp_path,
@@ -703,7 +732,7 @@ def main():
             append_metric(root, {'kind': 'index', 'cmd': 'checkpoint', 'files': len(cp_files)})
             return 0
 
-        fresh = scan(root, mode, {} if a.command == 'rebuild' else old)
+        fresh = scan(root, mode, {} if a.command == 'rebuild' else old, verify_hash=(a.command == 'rebuild' or a.verify_hash))
         atomic(folder / 'PROJECT_MAP.md', render_map(fresh))
         atomic(
             folder / 'DEPENDENCIES.json',

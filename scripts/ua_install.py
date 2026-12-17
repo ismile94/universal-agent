@@ -16,6 +16,7 @@ a one-line pointer (CLAUDE.md @import, Gemini settings, Aider config).
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -29,7 +30,7 @@ SCRIPT_FILES = [
     'project_index.py', 'ua_symbols.py', 'quiet_run.py', 'index_hook.py', 'metrics_report.py',
     'ua_claude_hook.py', 'ua_install.py', 'ab_measure.py', 'INDEX_CONTRACT.md',
 ]
-TEST_FILES = ['test_project_index.py', 'test_v5.py']
+TEST_FILES = ['test_project_index.py', 'test_v5.py', 'test_v5_1.py']
 GITIGNORE_LINES = ['.agent/index/', '.agent/logs/', '.agent/metrics.jsonl', '__pycache__/', '*.pyc']
 
 # Agents that read the root AGENTS.md without any configuration (vendor docs / community matrix, mid-2026).
@@ -86,8 +87,38 @@ class Ctx:
         return True
 
 
+def _is_windows_store_stub(path_str):
+    return os.name == 'nt' and 'windowsapps' in str(path_str).lower()
+
+
+def _detect_python(platform_nt=None):
+    is_nt = (os.name == 'nt') if platform_nt is None else platform_nt
+    if is_nt:
+        candidates = ((['py', '-3'], 'py -3'), (['python'], 'python'), (['python3'], 'python3'))
+    else:
+        candidates = ((['python3'], 'python3'), (['python'], 'python'))
+    for argv, label in candidates:
+        resolved = shutil.which(argv[0])
+        if not resolved:
+            continue
+        if is_nt and _is_windows_store_stub(resolved):
+            continue
+        try:
+            r = subprocess.run(
+                [*argv, '-c', 'import sys; assert sys.version_info >= (3, 9)'],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if r.returncode == 0:
+                return label
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return 'py -3' if is_nt else 'python3'
+
+
 def _py():
-    return 'python3' if shutil.which('python3') else 'python'
+    return _detect_python()
 
 
 def _load_json(p):
@@ -173,6 +204,28 @@ def _hook_entry(cmd, matcher):
     return {'matcher': matcher, 'hooks': [{'type': 'command', 'command': cmd, 'timeout': 20}]}
 
 
+def _claude_hook_cmd(py, subcmd):
+    return (
+        f'{py} -c "import os,subprocess,sys; '
+        f"d=os.environ.get('CLAUDE_PROJECT_DIR','.'); "
+        f"sys.exit(subprocess.call([sys.executable,os.path.join(d,'scripts','ua_claude_hook.py'),'{subcmd}']))\""
+    )
+
+
+def _antigravity_hooks_json(py):
+    cmd = (
+        f'{py} -c "import os,subprocess,sys; '
+        "s='scripts/index_hook.py' if os.path.isfile('scripts/index_hook.py') else '../scripts/index_hook.py'; "
+        'sys.exit(subprocess.call([sys.executable,s]))"'
+    )
+    return {
+        'universal-v4-index': {
+            'SessionStart': [{'type': 'command', 'command': cmd, 'timeout': 10}],
+            'Stop': [{'type': 'command', 'command': cmd, 'timeout': 10}],
+        }
+    }
+
+
 def _strip_ua(arr):
     return [e for e in arr if not any('ua_claude_hook.py' in h.get('command', '') for h in e.get('hooks', []))]
 
@@ -190,12 +243,11 @@ def claude(c, profile):
         print('  [skip  ] .claude/settings.json is not valid JSON; left untouched')
         return
     py = _py()
-    cmd = f'{py} "$CLAUDE_PROJECT_DIR/scripts/ua_claude_hook.py"'
     hooks = data.setdefault('hooks', {})
-    hooks['SessionStart'] = _strip_ua(hooks.get('SessionStart', [])) + [_hook_entry(f'{cmd} session-start', '')]
+    hooks['SessionStart'] = _strip_ua(hooks.get('SessionStart', [])) + [_hook_entry(_claude_hook_cmd(py, 'session-start'), '')]
     pre = _strip_ua(hooks.get('PreToolUse', []))
     if profile == 'strict':
-        pre.append(_hook_entry(f'{cmd} read-guard', 'Read'))
+        pre.append(_hook_entry(_claude_hook_cmd(py, 'read-guard'), 'Read'))
         deny = data.setdefault('permissions', {}).setdefault('deny', [])
         deny.extend(x for x in DENY if x not in deny)
     if pre:
@@ -235,11 +287,10 @@ def aider(c):
 
 
 def antigravity(c):
-    src = PKG / '.agents' / 'hooks.json'
-    if src.is_file() and c.target != PKG:
+    if c.target != PKG:
         sp = c.target / '.agents' / 'hooks.json'
         if not sp.exists():
-            c.write('.agents/hooks.json', src.read_text(encoding='utf-8'))
+            c.write('.agents/hooks.json', _dump(_antigravity_hooks_json(_py())))
         else:
             print('  [keep  ] .agents/hooks.json exists; merge the "universal-v4-index" entry manually if needed')
 
@@ -312,7 +363,12 @@ def cmd_doctor(a):
         print(f'  {ok.upper():5} {what}' + (f'  -> {hint}' if hint and ok != 'ok' else ''))
 
     print(f'Universal Agent doctor: {t}')
-    row('ok' if sys.version_info >= (3, 9) else 'FAIL', f'python {sys.version.split()[0]} (>= 3.9 needed)')
+    py_cmd = _py()
+    row('ok' if sys.version_info >= (3, 9) else 'FAIL', f'python {sys.version.split()[0]} (>= 3.9 needed; hook cmd: {py_cmd})')
+    if os.name == 'nt':
+        stub_hits = [name for name in ('python', 'python3') if shutil.which(name) and _is_windows_store_stub(shutil.which(name))]
+        if stub_hits:
+            row('warn', f'Windows Store Python stub detected for {", ".join(stub_hits)}', f'hooks use {py_cmd}')
     miss = [f for f in SCRIPT_FILES if not (t / 'scripts' / f).is_file() and f != 'ua_install.py']
     row('ok' if not miss else 'FAIL', 'scripts installed', 'missing: ' + ', '.join(miss))
     ag = (t / 'AGENTS.md').read_text(encoding='utf-8', errors='replace') if (t / 'AGENTS.md').is_file() else ''
@@ -323,18 +379,56 @@ def cmd_doctor(a):
         row('ok' if r.returncode == 0 else 'warn', 'index ' + (r.stdout.strip() or 'missing'), 'python scripts/project_index.py sync')
     cl = (t / 'CLAUDE.md').read_text(encoding='utf-8', errors='replace') if (t / 'CLAUDE.md').is_file() else ''
     row('ok' if '@AGENTS.md' in cl else 'warn', 'Claude Code: CLAUDE.md imports AGENTS.md', 'install --agents claude')
-    st = _load_json(t / '.claude' / 'settings.json') or {}
-    row('ok' if _has_ua_hook(st, 'SessionStart') else 'info', 'Claude Code: SessionStart hook (profile standard/strict)')
+    st_raw = _load_json(t / '.claude' / 'settings.json')
+    st = st_raw or {}
+    has_ss = _has_ua_hook(st, 'SessionStart')
+    row('ok' if has_ss else 'info', 'Claude Code: SessionStart hook (profile standard/strict)')
+    if has_ss:
+        cmds = [
+            h.get('command', '')
+            for ev in ('SessionStart', 'PreToolUse')
+            for e in (st.get('hooks') or {}).get(ev, [])
+            for h in e.get('hooks', [])
+            if 'ua_claude_hook.py' in h.get('command', '')
+        ]
+        if os.name == 'nt' and any('$CLAUDE_PROJECT_DIR' in cm for cm in cmds):
+            row('warn', 'Claude hook uses POSIX $CLAUDE_PROJECT_DIR on Windows', 're-run install to upgrade to portable syntax')
+        hook_py = t / 'scripts' / 'ua_claude_hook.py'
+        if not hook_py.is_file():
+            row('FAIL', 'Claude hook script missing', 'run install')
+        else:
+            hc = subprocess.run([sys.executable, '-m', 'py_compile', str(hook_py)], capture_output=True, text=True)
+            row('ok' if hc.returncode == 0 else 'FAIL', 'Claude hook script compiles', hc.stderr.strip())
     gm = _load_json(t / '.gemini' / 'settings.json') or {}
     names = (gm.get('context') or {}).get('fileName', [])
     row('ok' if 'AGENTS.md' in ([names] if isinstance(names, str) else names) else 'warn', 'Gemini CLI: context.fileName includes AGENTS.md', 'install --agents gemini')
     ai = (t / '.aider.conf.yml').read_text(encoding='utf-8', errors='replace') if (t / '.aider.conf.yml').is_file() else ''
     row('ok' if 'AGENTS.md' in ai else 'warn', 'Aider: .aider.conf.yml reads AGENTS.md', 'install --agents aider')
-    row('ok' if (t / '.agents' / 'hooks.json').is_file() else 'info', 'Antigravity: .agents/hooks.json (optional hook)')
+    ag_hooks_path = t / '.agents' / 'hooks.json'
+    if ag_hooks_path.is_file():
+        ag_hooks = _load_json(ag_hooks_path)
+        if ag_hooks is None:
+            row('warn', 'Antigravity: .agents/hooks.json is invalid JSON', 'fix or re-create .agents/hooks.json')
+        elif not (t / 'scripts' / 'index_hook.py').is_file():
+            row('warn', 'Antigravity: scripts/index_hook.py missing for .agents/hooks.json', 'run install')
+        else:
+            row('ok', 'Antigravity: .agents/hooks.json (optional hook)')
+    else:
+        row('info', 'Antigravity: .agents/hooks.json (optional hook)')
     shadows = [x for x in ZED_SHADOWS if (t / x).exists()]
     row('ok' if not shadows else 'warn', 'Zed: no vendor file shadows AGENTS.md (first match wins)', 'found: ' + ', '.join(shadows))
     print('  INFO  native AGENTS.md readers: ' + ', '.join(NATIVE.values()))
     return 1 if bad else 0
+
+
+def _delete_or_write(c, rel, new_text):
+    p = c.target / rel
+    if new_text:
+        c.write(rel, new_text, 'update')
+    else:
+        c.note('delete', rel)
+        if not c.dry and p.exists():
+            p.unlink()
 
 
 def cmd_uninstall(a):
@@ -345,30 +439,98 @@ def cmd_uninstall(a):
         if BEGIN in cur and END in cur:
             head, rest = cur.split(BEGIN, 1)
             new = (head.rstrip('\n') + '\n' + rest.split(END, 1)[1].lstrip('\n')).strip('\n')
-            if new:
-                c.write('AGENTS.md', new + '\n', 'update')
-            else:
-                c.note('delete', 'AGENTS.md')
-                if not c.dry:
-                    p.unlink()
+            _delete_or_write(c, 'AGENTS.md', new + '\n' if new else '')
     sp = c.target / '.claude' / 'settings.json'
     data = _load_json(sp)
-    if data and 'hooks' in data:
-        for ev in list(data['hooks']):
-            data['hooks'][ev] = _strip_ua(data['hooks'][ev])
-            if not data['hooks'][ev]:
-                del data['hooks'][ev]
-        if not data['hooks']:
-            del data['hooks']
+    if data and ('hooks' in data or (data.get('permissions') or {}).get('deny')):
+        changed = False
+        if 'hooks' in data:
+            for ev in list(data['hooks']):
+                stripped = _strip_ua(data['hooks'][ev])
+                if stripped != data['hooks'][ev]:
+                    changed = True
+                data['hooks'][ev] = stripped
+                if not data['hooks'][ev]:
+                    del data['hooks'][ev]
+            if not data['hooks']:
+                del data['hooks']
         if (data.get('permissions') or {}).get('deny'):
-            data['permissions']['deny'] = [x for x in data['permissions']['deny'] if x not in DENY]
-        c.write('.claude/settings.json', _dump(data), 'update')
+            orig_deny = data['permissions']['deny']
+            new_deny = [x for x in orig_deny if x not in DENY]
+            if new_deny != orig_deny:
+                changed = True
+                data['permissions']['deny'] = new_deny
+                if not new_deny:
+                    del data['permissions']['deny']
+                    if not data['permissions']:
+                        del data['permissions']
+        if changed:
+            c.write('.claude/settings.json', _dump(data), 'update')
     ex = c.target / '.claude' / 'agents' / 'ua-explorer.md'
     if ex.exists() and 'managed by universal-agent' in ex.read_text(encoding='utf-8'):
         c.note('delete', '.claude/agents/ua-explorer.md')
         if not c.dry:
             ex.unlink()
-    print('Scripts, .agent/ and adapter pointers (CLAUDE.md, .gemini, .aider.conf.yml) were left in place; delete them by hand if unwanted.')
+
+    if getattr(a, 'all', False):
+        cl = c.target / 'CLAUDE.md'
+        if cl.exists():
+            lines = [ln for ln in cl.read_text(encoding='utf-8').splitlines() if ln.strip() != '@AGENTS.md']
+            new_cl = '\n'.join(lines).strip('\n')
+            _delete_or_write(c, 'CLAUDE.md', new_cl + '\n' if new_cl else '')
+
+        gm_path = c.target / '.gemini' / 'settings.json'
+        gm = _load_json(gm_path)
+        if gm and isinstance(gm.get('context'), dict) and 'fileName' in gm['context']:
+            names = gm['context']['fileName']
+            if isinstance(names, list) and 'AGENTS.md' in names:
+                names = [x for x in names if x != 'AGENTS.md']
+                if names and names != ['GEMINI.md']:
+                    gm['context']['fileName'] = names
+                else:
+                    gm['context'].pop('fileName', None)
+                    if not gm['context']:
+                        gm.pop('context', None)
+                if gm:
+                    c.write('.gemini/settings.json', _dump(gm), 'update')
+                else:
+                    _delete_or_write(c, '.gemini/settings.json', '')
+            elif names == 'AGENTS.md':
+                gm['context'].pop('fileName', None)
+                if not gm['context']:
+                    gm.pop('context', None)
+                _delete_or_write(c, '.gemini/settings.json', _dump(gm) if gm else '')
+
+        ai = c.target / '.aider.conf.yml'
+        if ai.exists():
+            lines = [ln for ln in ai.read_text(encoding='utf-8').splitlines() if ln.strip() != 'read: AGENTS.md']
+            new_ai = '\n'.join(lines).strip('\n')
+            _delete_or_write(c, '.aider.conf.yml', new_ai + '\n' if new_ai else '')
+
+        cop = c.target / '.github' / 'copilot-instructions.md'
+        if cop.exists():
+            cur = cop.read_text(encoding='utf-8')
+            if BEGIN in cur and END in cur:
+                head, rest = cur.split(BEGIN, 1)
+                new = (head.rstrip('\n') + '\n' + rest.split(END, 1)[1].lstrip('\n')).strip('\n')
+                _delete_or_write(c, '.github/copilot-instructions.md', new + '\n' if new else '')
+
+        agh = c.target / '.agents' / 'hooks.json'
+        ag_data = _load_json(agh)
+        if ag_data and 'universal-v4-index' in ag_data:
+            ag_data.pop('universal-v4-index', None)
+            _delete_or_write(c, '.agents/hooks.json', _dump(ag_data) if ag_data else '')
+
+        if c.target != PKG:
+            for name in SCRIPT_FILES + TEST_FILES:
+                sp_f = c.target / 'scripts' / name
+                if sp_f.is_file():
+                    c.note('delete', f'scripts/{name}')
+                    if not c.dry:
+                        sp_f.unlink()
+        print('.agent/ notes (STATE.md, PITFALLS.md) and .gitignore were preserved.')
+    else:
+        print('Scripts, .agent/ and adapter pointers (CLAUDE.md, .gemini, .aider.conf.yml) were left in place; use --all to remove them too.')
 
 
 def main():
@@ -384,6 +546,8 @@ def main():
             s.add_argument('--agents', default='all', help='all | comma list: ' + ','.join(ADAPTERS + OPTIONAL + sorted(NATIVE)))
             s.add_argument('--profile', choices=['minimal', 'standard', 'strict'], default='standard')
             s.add_argument('--with-tests', action='store_true')
+        if name == 'uninstall':
+            s.add_argument('--all', action='store_true', help='also remove managed scripts and adapter pointers')
     a = ap.parse_args()
     if not a.cmd:
         ap.print_help()

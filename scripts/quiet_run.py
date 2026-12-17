@@ -21,7 +21,15 @@ NOISE_RE = re.compile(
     r'\d+ packages have newer versions incompatible|'
     r'Try `flutter pub outdated`|'
     r'Building (?:Windows|Linux|Android|APK|AAB)\b|'
-    r'  [a-z0-9_]+ \d+\.\d+\.\d+.*\('
+    r'  [a-z0-9_]+ \d+\.\d+\.\d+.*\(|'
+    r'platform\s+\S+\s+--\s+Python\b|'
+    r'(?:cachedir|rootdir|plugins|configfile):|'
+    r'collecting\s+\.\.\.|'
+    r'(?:Compiling|Downloading|Fresh|Updating)\s+\S+\s+v?\d+|'
+    r'(?:added|removed|changed|audited)\s+\d+\s+packages?\b|'
+    r'up to date(?:, audited|\s*$)|'
+    r'> Task\s+:\S+\s+(?:UP-TO-DATE|FROM-CACHE|NO-SOURCE)|'
+    r'go:\s+downloading\b'
     r')',
     re.I,
 )
@@ -30,14 +38,19 @@ SUMMARY_RE = re.compile(
     r'All tests passed!|'
     r'Some tests failed\.|'
     r'No issues found!|'
+    r'All checks passed!|'
     r'\d+\s+issues?\s+found|'
+    r'Found\s+\d+\s+errors?\b|'
     r'^Ran\s+\d+\s+tests?\s+in\b|'
     r'^\d+\s+passed(?:\s|,|$)|'
+    r'^\d+\s+failed(?:\s|,|$)|'
     r'^OK(?:\s|$)|'
     r'^FAILED\b|'
     r'^\s*(?:ERROR|FAIL|AssertionError|Exception|fatal|panicked)\b|'
     r'^Index\s*\(|'
-    r'^test result:|^Tests?:\s|^Test Suites:|^ok\s+\S+|^PASS\b|BUILD SUCCESSFUL|^Finished\b|^=+ .*(?:passed|failed).* =+$|'
+    r'^test result:|^Tests?:\s|^Test Suites:|^Test Suite\b|^Executed\s+\d+\s+tests?\b|'
+    r'^ok\s+\S+|^PASS\b|^Passed!\s|^Failed!\s|'
+    r'BUILD SUCCESSFUL|BUILD FAILED|^Finished\b|^=+ .*(?:passed|failed|skipped|errors?).* =+$|'
     r'^\[(?:OK|WARN|FAIL|SKIP)\]'
     r')',
     re.I,
@@ -117,6 +130,7 @@ def main():
     ap.add_argument('--cwd', default=None, help='Working directory for the command.')
     ap.add_argument('--label', default='', help='Short label for log filename and metrics.')
     ap.add_argument('--max-fail-lines', type=int, default=40, help='Maximum error lines printed on failure.')
+    ap.add_argument('--keep-logs', type=int, default=50, help='Maximum historical .log files to keep (0 disables pruning).')
     ap.add_argument('--root', default=None, help='Repository root override.')
     ap.add_argument('cmd', nargs=argparse.REMAINDER, help='Command to run (prefix with -- if passing flags).')
     args = ap.parse_args()
@@ -137,8 +151,12 @@ def main():
     logs_dir.mkdir(parents=True, exist_ok=True)
 
     label = _safe_label(args.label, cmd)
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-%f')[:19]
     log_file = logs_dir / f'{stamp}-{label}.log'
+    seq = 2
+    while log_file.exists():
+        log_file = logs_dir / f'{stamp}-{seq}-{label}.log'
+        seq += 1
     last_file = logs_dir / 'last.log'
     if log_file.is_symlink() or last_file.is_symlink():
         raise RuntimeError('Refusing symlink log file')
@@ -165,6 +183,13 @@ def main():
 
     log_file.write_text(raw_out, encoding='utf-8')
     last_file.write_text(raw_out, encoding='utf-8')
+    if args.keep_logs > 0:
+        old_logs = sorted(p for p in logs_dir.glob('*.log') if p.name != 'last.log' and not p.is_symlink())
+        for stale in old_logs[:-args.keep_logs]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
     rel_log = log_file.relative_to(root).as_posix()
 
     lines = raw_out.splitlines()

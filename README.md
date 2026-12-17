@@ -18,9 +18,9 @@ Universal Agent attacks exactly those two, plus the "start over cleanly" step, a
 | `AGENTS.md` (V5 rules, ~3.4 KB) | tells the agent to locate before reading, wrap noisy commands, protect secrets, hand off cleanly |
 | `project_index.py` | local symbol index: `query` (where is it?), `outline <file>` (what's in it?), `show <Class.member>` (just that definition), `changed`, `checkpoint`, `handoff` |
 | `quiet_run.py` | runs a command; the full log goes to `.agent/logs/`, the agent sees `[PASS]` + 2-6 lines or a bounded `[FAIL]` excerpt |
-| `ua_install.py` | idempotent installer / `doctor` / `uninstall`, wires every agent, `--dry-run` first |
-| `ua_claude_hook.py` + `ua-explorer` subagent | Claude Code only: orientation at session start; opt-in guard against whole-file reads of big files |
-| `ab_measure.py` | real A/B measurement: same task with and without, real cost, tests must still pass |
+| `ua_install.py` | idempotent installer / `doctor` / `uninstall [--all]`, Windows + macOS Python detection, `--dry-run` first |
+| `ua_claude_hook.py` + `ua-explorer` subagent | Claude Code only: portable orientation at session start; opt-in guard against whole-file reads of big files |
+| `ab_measure.py` | `microbench` (offline repo compression), multi-agent `report` + compliance, multi-runner `bench` + `--auto-worktrees` + bootstrap CI |
 
 ## Quick start
 ```bash
@@ -36,7 +36,11 @@ Prefer to let your agent do it? Paste [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) i
 
 > Clone https://github.com/ismile94/universal-agent into a temp folder and follow `INSTALL-PROMPT.md` in this project. Show me the `--dry-run` plan first and do not write anything before I approve.
 
-This needs an agent that can run shell commands and reach GitHub; a chat-only assistant cannot install anything.
+Need to remove it cleanly later? Run `python scripts/ua_install.py uninstall --all --dry-run` (then without `--dry-run`), or paste [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) into your agent:
+
+> Follow `UNINSTALL-PROMPT.md` from https://github.com/ismile94/universal-agent in this project using Mode B (`--all`). Show me the `--dry-run` plan first and do not delete anything before I approve.
+
+This needs an agent that can run shell commands and reach GitHub; a chat-only assistant cannot install or uninstall anything.
 
 ### Updating
 Run the same `install` again from a fresh checkout (`git pull` first). It is idempotent: scripts and the rules block are refreshed, your own text in `AGENTS.md`, `CLAUDE.md` and settings files is kept. **V4 installs are upgraded in place**: the old "Universal Agent Rules V4" section is replaced by the V5 block (the rest of your `AGENTS.md` is untouched), and an already-installed `scripts/test_*.py` is refreshed too. Use `--dry-run` to see exactly what changes.
@@ -63,14 +67,16 @@ Symbols are qualified (`Class.member`) for Dart, TypeScript/JavaScript, Python, 
 Agents that read `AGENTS.md` natively (Codex, Cursor, Copilot coding agent, Windsurf/Devin, Cline, Roo Code, Zed, Amp, opencode, Jules, Junie, Warp, Factory, Augment, Kilo, goose) need **no extra file**. Claude Code gets `CLAUDE.md` -> `@AGENTS.md`; Gemini CLI gets a one-line setting; Aider gets `read: AGENTS.md`; Antigravity keeps its optional hook. Full table, caveats (for example Zed's first-match rule) and what is **not** verified live: [`docs/AGENTS-COMPAT.md`](docs/AGENTS-COMPAT.md).
 
 ## Does it actually save money? Measure it.
-Three levels, honest about their limits ([`docs/MEASURING.md`](docs/MEASURING.md)):
-1. `metrics_report.py`: counterfactual **bytes** kept out of context. Not billing.
-2. `ab_measure.py report`: real token usage from your Claude Code transcripts, plus how often the agent still read whole files.
-3. `ab_measure.py bench`: same task N times in two worktrees (rules ON vs OFF), real `total_cost_usd`, turns, time, and a **test gate**: a cheaper run that breaks the tests does not count.
+Four levels, honest about their limits ([`docs/MEASURING.md`](docs/MEASURING.md)):
+1. `metrics_report.py`: counterfactual **bytes** kept out of context (`quiet_run`, `outline`, `show`, `read-guard`), plus a labeled multi-turn prompt-cache estimate (`--format markdown|json --since 7d`). Not billing.
+2. `ab_measure.py microbench`: deterministic offline benchmark on **your** repository (zero API calls): scan latency, symbol coverage, whole-file vs `outline`/`show` ratios, and optional `--sample-cmd` `quiet_run` compression.
+3. `ab_measure.py report`: real token usage and **compliance score** (whole-file `Read` %, `ua_cmds` vs raw test runs) from Claude Code, Codex CLI, Gemini CLI, or generic JSONL transcripts.
+4. `ab_measure.py bench`: same task N times in two worktrees (`--on-dir`/`--off-dir` or `--auto-worktrees`), across `claude`, `codex`, `gemini`, or `custom` runners, reporting real cost, turns, time, 95% bootstrap CI, **"loss without UA"**, and a **test gate**.
 
 ```bash
-python scripts/ab_measure.py bench --on-dir ../app-on --off-dir ../app-off \
-  --prompt-file task.md --runs 5 --check "flutter test"
+python scripts/ab_measure.py microbench --format markdown
+python scripts/ab_measure.py bench --auto-worktrees --prompt-file task.md \
+  --runs 5 --check "flutter test" --runner claude
 ```
 No saving percentage is claimed in this repo: it depends on your project, model and tasks, and agent runs vary a lot. Use at least 5 runs per side on 3 kinds of task.
 
@@ -97,9 +103,9 @@ Whether the agent reads less in practice, and what that is worth, is exactly wha
 
 ## Development
 ```bash
-python -m unittest discover -s scripts -p "test_*.py"   # 23 tests
+python -m unittest discover -s scripts -p "test_*.py" -v
 ```
-See [`CHANGELOG.md`](CHANGELOG.md) for V4 -> V5 and [`scripts/INDEX_CONTRACT.md`](scripts/INDEX_CONTRACT.md) for internals. MIT licensed.
+Tested in CI across Ubuntu, macOS, and Windows (Python 3.9 and 3.12). See [`CHANGELOG.md`](CHANGELOG.md) for V5.1 changes and [`scripts/INDEX_CONTRACT.md`](scripts/INDEX_CONTRACT.md) for internals. MIT licensed.
 
 ---
 
@@ -118,7 +124,9 @@ python ../universal-agent/scripts/ua_install.py install --target . --dry-run   #
 python ../universal-agent/scripts/ua_install.py install --target .             # uygula
 python scripts/ua_install.py doctor                                            # doğrula
 ```
-Bir agent'a yaptırmak için: *"https://github.com/ismile94/universal-agent reposunu geçici klasöre klonla, bu projede `INSTALL-PROMPT.md` adımlarını uygula; önce `--dry-run` planını göster, onaylamadan yazma."* (Agent'ın komut çalıştırabilmesi ve GitHub'a erişebilmesi gerekir.) **Güncelleme** aynı komutla yapılır; V4 kurulumlarında eski V4 bölümü yerinde V5 ile değiştirilir, `AGENTS.md`'nin geri kalanı korunur.
+Bir agent'a kurdurmak için: *"https://github.com/ismile94/universal-agent reposunu geçici klasöre klonla, bu projede `INSTALL-PROMPT.md` adımlarını uygula; önce `--dry-run` planını göster, onaylamadan yazma."* (Agent'ın komut çalıştırabilmesi ve GitHub'a erişebilmesi gerekir.) **Güncelleme** aynı komutla yapılır; V4 kurulumlarında eski V4 bölümü yerinde V5 ile değiştirilir, `AGENTS.md`'nin geri kalanı korunur.
+
+Hasarsız kaldırmak için `python scripts/ua_install.py uninstall --all --dry-run` (sonra `--dry-run` olmadan) çalıştırabilir veya ajanınıza [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) dosyasını verebilirsiniz: *"https://github.com/ismile94/universal-agent içindeki `UNINSTALL-PROMPT.md` adımlarını Mod B (`--all`) ile uygula; önce `--dry-run` planını göster, onaylamadan hiçbir şeyi silme."*
 
 Windows'ta `python` yerine `py -3`. Mevcut `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.gitignore` **birleştirilir, ezilmez**; `uninstall` sadece eklenenleri geri alır. Commit/push senin kararın.
 
@@ -126,7 +134,11 @@ Windows'ta `python` yerine `py -3`. Mevcut `AGENTS.md`, `CLAUDE.md`, `.claude/se
 
 **Hangi ajan nasıl?** Codex, Cursor, Copilot coding agent, Windsurf/Devin, Cline, Roo, Zed, Amp, opencode, Jules, Junie, Warp, Factory, Augment, Kilo, goose `AGENTS.md`'yi zaten kendisi okur, ekstra dosya gerekmez. Claude Code `CLAUDE.md` içindeki `@AGENTS.md` ile, Gemini CLI tek satırlık ayarla, Aider `read: AGENTS.md` ile bağlanır. Ayrıntı ve **canlı doğrulanmamış** noktalar: [`docs/AGENTS-COMPAT.md`](docs/AGENTS-COMPAT.md).
 
-**Tasarruf gerçek mi? Ölç.** Bu repoda hazır bir yüzde iddiası yoktur; sonuç projenize, modelinize ve görevlere bağlıdır. `ab_measure.py bench` aynı görevi kurallı ve kuralsız iki worktree'de en az 5'er kez çalıştırır, gerçek maliyeti (`total_cost_usd`), tur sayısını ve süreyi raporlar; **testler geçmiyorsa o koşu sayılmaz**. `ab_measure.py report` mevcut Claude Code kayıtlarınızdan gerçek token kullanımını ve ajanın hâlâ tüm dosyaları okuyup okumadığını gösterir. `metrics_report.py` ise yalnızca "bağlamdan uzak tutulan bayt" sayar, fatura değildir. Ayrıntı: [`docs/MEASURING.md`](docs/MEASURING.md).
+**Tasarruf gerçek mi? Ölç.** Bu repoda hazır bir yüzde iddiası yoktur; sonuç projenize, modelinize ve görevlere bağlıdır:
+- `ab_measure.py microbench` API çağrısı yapmadan **kendi reponuzda** indeksleme hızını, tam dosya okumaya kıyasla `outline`/`show` sıkıştırma oranını ("UA olmasaydı Nx fazla bayt") ve opsiyonel `--sample-cmd` log sıkıştırmasını ölçer.
+- `metrics_report.py` (`--format markdown|json --since 7d`) `quiet_run`, `outline`, `show` ve `read-guard` ile bağlamdan uzak tutulan baytları ve çok turlu tahmini etkiyi gösterir (fatura değildir).
+- `ab_measure.py report` Claude Code, Codex CLI, Gemini CLI ve genel JSONL oturum kayıtlarından gerçek token kullanımını ve kural uyum skorunu çıkarır.
+- `ab_measure.py bench` (`--auto-worktrees` ve `--runner claude|codex|gemini|custom`) aynı görevi en az 5'er kez kurallı ve kuralsız koşturur; %95 bootstrap güven aralığı ve **"UA kullanılmasaydı kayıp"** oranını raporlar; **testler geçmiyorsa o koşu sayılmaz**. Ayrıntı: [`docs/MEASURING.md`](docs/MEASURING.md).
 
 **Güvenlik:** her şey çevrimdışı ve `.agent/` altında (git'e girmez). İndeks yalnızca sembol adı, import, boyut ve hash saklar; dosya içeriği ve sır saklamaz. `.env*`, veritabanı, kasa, anahtar, sertifika, `secrets/`, lockfile ve üretilmiş kod okunmadan elenir. Kaynak kod dosyaları adlarında `token`, `password`, `patient` geçse de indekslenir (V4'te yanlışlıkla dışarıda kalıyorlardı).
 

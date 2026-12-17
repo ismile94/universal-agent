@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import project_index  # noqa: E402
 GUARDED_EXT = {
     '.py', '.dart', '.js', '.jsx', '.mjs', '.ts', '.tsx', '.java', '.kt', '.swift', '.c', '.cpp', '.h', '.hpp',
     '.cs', '.go', '.rs', '.rb', '.php', '.vue', '.svelte', '.html', '.css', '.scss', '.json', '.yaml', '.yml',
@@ -85,6 +87,18 @@ def read_guard():
         limit_kb = 40
     if size <= limit_kb * 1024:
         return 0
+    try:
+        guard_root = (
+            Path(os.environ['CLAUDE_PROJECT_DIR']).resolve()
+            if os.environ.get('CLAUDE_PROJECT_DIR')
+            else project_index.resolve_root(Path.cwd())[0]
+        )
+        project_index.append_metric(
+            guard_root,
+            {'kind': 'guard', 'file': p.name, 'file_bytes': size, 'limit_kb': limit_kb, 'blocked': True},
+        )
+    except Exception:
+        pass
     print(
         f'Universal Agent: {p.name} is {size // 1024} KB. Locate first: '
         f'`python scripts/project_index.py outline <file>` then `show <Class.member>`, or Read with offset/limit. '
