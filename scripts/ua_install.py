@@ -138,9 +138,8 @@ def _dump(d):
 def install_scripts(c, with_tests):
     if c.target == PKG:
         return
-    tests = [t for t in TEST_FILES if with_tests or (c.target / 'scripts' / t).exists()]
-    if not with_tests and (c.target / 'scripts' / 'test_project_index.py').exists() and 'test_v5.py' not in tests:
-        tests.append('test_v5.py')  # old test file present: refresh it together with the V5 tests
+    has_existing_tests = any((c.target / 'scripts' / t).exists() for t in TEST_FILES)
+    tests = list(TEST_FILES) if (with_tests or has_existing_tests) else []
     for name in SCRIPT_FILES + tests:
         src = PKG / 'scripts' / name
         if src.is_file():
@@ -287,12 +286,20 @@ def aider(c):
 
 
 def antigravity(c):
-    if c.target != PKG:
-        sp = c.target / '.agents' / 'hooks.json'
-        if not sp.exists():
-            c.write('.agents/hooks.json', _dump(_antigravity_hooks_json(_py())))
-        else:
-            print('  [keep  ] .agents/hooks.json exists; merge the "universal-v4-index" entry manually if needed')
+    if c.target == PKG:
+        return
+    sp = c.target / '.agents' / 'hooks.json'
+    desired = _antigravity_hooks_json(_py())
+    if not sp.exists():
+        c.write('.agents/hooks.json', _dump(desired))
+        return
+    data = _load_json(sp)
+    if data is None:
+        print('  [skip  ] .agents/hooks.json is not valid JSON; left untouched')
+        return
+    if data.get('universal-v4-index') != desired['universal-v4-index']:
+        data['universal-v4-index'] = desired['universal-v4-index']
+        c.write('.agents/hooks.json', _dump(data))
 
 
 def copilot_chat(c):

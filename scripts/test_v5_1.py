@@ -115,6 +115,53 @@ class CrossPlatformInstallerTests(unittest.TestCase):
             self.assertTrue((p / '.agent/STATE.md').is_file())
             self.assertTrue((p / '.agent/PITFALLS.md').is_file())
 
+    @skip_installed
+    def test_v4_to_v5_1_auto_upgrade_hooks_and_index(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t).resolve()
+            (p / 'app.py').write_text('def hello(): return 1\n', encoding='utf-8')
+            (p / 'AGENTS.md').write_text('# User Rules\n- keep me\n\n# Universal Agent Rules V4\nold\n', encoding='utf-8')
+            (p / '.claude').mkdir()
+            (p / '.claude/settings.json').write_text(json.dumps({
+                'hooks': {
+                    'SessionStart': [
+                        {'matcher': '', 'hooks': [{'type': 'command', 'command': 'python "$CLAUDE_PROJECT_DIR/scripts/ua_claude_hook.py" session-start'}]},
+                        {'matcher': '', 'hooks': [{'type': 'command', 'command': 'echo user-hook'}]},
+                    ]
+                }
+            }), encoding='utf-8')
+            (p / '.agents').mkdir()
+            (p / '.agents/hooks.json').write_text(json.dumps({
+                'universal-v4-index': {'SessionStart': [{'type': 'command', 'command': 'python scripts/index_hook.py'}]},
+                'custom-user-hook': {'Stop': [{'type': 'command', 'command': 'echo keep'}]},
+            }), encoding='utf-8')
+            (p / '.agent/index').mkdir(parents=True)
+            (p / '.agent/index/INDEX.json').write_text('{"version": 3, "files": {}}', encoding='utf-8')
+            (p / '.agent/STATE.md').write_text('# STATE\n## Goal\n- Keep manual goal\n', encoding='utf-8')
+            (p / 'scripts').mkdir()
+            (p / 'scripts/test_project_index.py').write_text('old v4 test', encoding='utf-8')
+
+            run(INSTALL, p, 'install', '--target', str(p), '--agents', 'all')
+            run(p / 'scripts/project_index.py', p, 'rebuild')
+
+            ag = (p / 'AGENTS.md').read_text(encoding='utf-8')
+            self.assertIn('- keep me', ag)
+            self.assertIn('Universal Agent Rules V5', ag)
+            self.assertNotIn('Universal Agent Rules V4', ag)
+
+            st = json.loads((p / '.claude/settings.json').read_text(encoding='utf-8'))
+            ss_cmds = [h['command'] for e in st['hooks']['SessionStart'] for h in e['hooks']]
+            self.assertTrue(any('ua_claude_hook.py' in c and '$CLAUDE_PROJECT_DIR' not in c for c in ss_cmds))
+            self.assertIn('echo user-hook', ss_cmds)
+
+            ag_hooks = json.loads((p / '.agents/hooks.json').read_text(encoding='utf-8'))
+            self.assertIn('custom-user-hook', ag_hooks)
+            self.assertEqual(ag_hooks['universal-v4-index'], ua_install._antigravity_hooks_json(ua_install._py())['universal-v4-index'])
+
+            self.assertIn('Keep manual goal', (p / '.agent/STATE.md').read_text(encoding='utf-8'))
+            self.assertEqual(json.loads((p / '.agent/index/INDEX.json').read_text(encoding='utf-8'))['version'], 4)
+            self.assertTrue((p / 'scripts/test_v5_1.py').is_file())
+
 
 class ProjectIndexV51Tests(unittest.TestCase):
     def test_crlf_lf_parity_and_stat_cache(self):
