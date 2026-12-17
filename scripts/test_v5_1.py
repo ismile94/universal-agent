@@ -121,7 +121,7 @@ class ProjectIndexV51Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             p = Path(t).resolve()
             src = 'import os\n\nclass App:\n    def run(self):\n        return 1\n'
-            (p / 'lf.py').write_text(src, encoding='utf-8', newline='\n')
+            (p / 'lf.py').write_bytes(src.encode('utf-8'))
             (p / 'crlf.py').write_bytes(src.replace('\n', '\r\n').encode('utf-8'))
             old_ts = time.time() - 10
             os.utime(p / 'lf.py', (old_ts, old_ts))
