@@ -32,15 +32,12 @@ python scripts/ua_install.py doctor                                            #
 ```
 Windows: use `py -3` instead of `python`. Nothing is committed or pushed for you. Existing `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.gitignore` are **merged, not overwritten**, and `uninstall` removes only what was added.
 
-Prefer to let your agent do it? Paste [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) into it, or just say:
+Prefer to let your agent do it? Both [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) and [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) are **pure copy-paste prompts** with no preamble and no placeholders to fill in — open the file, copy everything, and paste it directly into your coding agent (it clones the repo to a temp folder, shows `--dry-run` first, and waits for your approval):
 
-> Clone https://github.com/ismile94/universal-agent into a temp folder and follow `INSTALL-PROMPT.md` in this project. Show me the `--dry-run` plan first and do not write anything before I approve.
+- **Install / upgrade:** copy-paste [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) (optionally append *"use profile minimal"* or *"use profile strict"* or a local checkout path if offline).
+- **Damage-free uninstall:** copy-paste [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) (defaults to full `--all` removal while preserving your notes and custom config; append *"Mode A"* to keep scripts, or *"Mode C"* to also clean `.agent/index/`, `.agent/logs/`, and `.gitignore` entries).
 
-Need to remove it cleanly later? Run `python scripts/ua_install.py uninstall --all --dry-run` (then without `--dry-run`), or paste [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) into your agent:
-
-> Follow `UNINSTALL-PROMPT.md` from https://github.com/ismile94/universal-agent in this project using Mode B (`--all`). Show me the `--dry-run` plan first and do not delete anything before I approve.
-
-This needs an agent that can run shell commands and reach GitHub; a chat-only assistant cannot install or uninstall anything.
+This needs an agent that can run shell commands and reach GitHub (or an offline local copy); a chat-only assistant cannot install or uninstall anything.
 
 ### Updating
 Run the same `install` again from a fresh checkout (`git pull` first). It is idempotent: scripts and the rules block are refreshed, your own text in `AGENTS.md`, `CLAUDE.md` and settings files is kept. **V4 installs are upgraded in place**: the old "Universal Agent Rules V4" section is replaced by the V5 block (the rest of your `AGENTS.md` is untouched), and an already-installed `scripts/test_*.py` is refreshed too. Use `--dry-run` to see exactly what changes.
@@ -124,9 +121,12 @@ python ../universal-agent/scripts/ua_install.py install --target . --dry-run   #
 python ../universal-agent/scripts/ua_install.py install --target .             # uygula
 python scripts/ua_install.py doctor                                            # doğrula
 ```
-Bir agent'a kurdurmak için: *"https://github.com/ismile94/universal-agent reposunu geçici klasöre klonla, bu projede `INSTALL-PROMPT.md` adımlarını uygula; önce `--dry-run` planını göster, onaylamadan yazma."* (Agent'ın komut çalıştırabilmesi ve GitHub'a erişebilmesi gerekir.) **Güncelleme** aynı komutla yapılır; V4 kurulumlarında eski V4 bölümü yerinde V5 ile değiştirilir, `AGENTS.md`'nin geri kalanı korunur.
+Bir agent'a kurdurmak veya kaldırmak için [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) ve [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) dosyaları **hiçbir doldurulacak alan (`<...>`) veya ön açıklama içermeyen saf kopyala-yapıştır promptlardır**; dosyanın tamamını kopyalayıp ajanınıza yapıştırmanız yeterlidir (ikisi de önce `--dry-run` planını gösterir ve onaylamadan hiçbir şey yazmaz/silmez):
 
-Hasarsız kaldırmak için `python scripts/ua_install.py uninstall --all --dry-run` (sonra `--dry-run` olmadan) çalıştırabilir veya ajanınıza [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) dosyasını verebilirsiniz: *"https://github.com/ismile94/universal-agent içindeki `UNINSTALL-PROMPT.md` adımlarını Mod B (`--all`) ile uygula; önce `--dry-run` planını göster, onaylamadan hiçbir şeyi silme."*
+- **Kurulum / Güncelleme:** [`INSTALL-PROMPT.md`](INSTALL-PROMPT.md) dosyasının tamamını yapıştırın (isterseniz sonuna *"minimal profil kullan"* veya *"strict profil kullan"* ekleyebilirsiniz; GitHub erişimi yoksa yerel klasör yolunu yazabilirsiniz).
+- **Hasarsız Kaldırma:** [`UNINSTALL-PROMPT.md`](UNINSTALL-PROMPT.md) dosyasının tamamını yapıştırın (varsayılan Mod B/`--all` ile tüm script ve adaptörleri kaldırıp notlarınızı ve özel ayarlarınızı korur; isterseniz sonuna *"Mod A"* veya `.agent/index/`+.gitignore temizliği için *"Mod C"* ekleyebilirsiniz).
+
+*(Agent'ın komut çalıştırabilmesi gerekir; güncellemede eski V4 bölümü yerinde V5 ile değiştirilir, `AGENTS.md`'nin geri kalanı korunur.)*
 
 Windows'ta `python` yerine `py -3`. Mevcut `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.gitignore` **birleştirilir, ezilmez**; `uninstall` sadece eklenenleri geri alır. Commit/push senin kararın.
 
